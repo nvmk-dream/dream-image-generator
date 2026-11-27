@@ -140,24 +140,46 @@
                     android:text="Video" />
             </LinearLayout>
 
-            <!-- Compact Active Model Pill (Tap opens Settings) -->
-            <TextView
-                android:id="@+id/txtModelQuick"
+            <!-- Compact Active Model Pill + 1-Tap Turbo Toggle -->
+            <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="5dp"
-                android:background="@drawable/bg_mage_input"
-                android:clickable="true"
-                android:ellipsize="end"
-                android:focusable="true"
-                android:maxLines="1"
-                android:paddingStart="10dp"
-                android:paddingTop="5dp"
-                android:paddingEnd="10dp"
-                android:paddingBottom="5dp"
-                android:text="No model loaded · Tap ⚙ Settings to Auto-Download"
-                android:textColor="#B8B8C6"
-                android:textSize="11sp" />
+                android:gravity="center_vertical"
+                android:orientation="horizontal">
+
+                <TextView
+                    android:id="@+id/txtModelQuick"
+                    android:layout_width="0dp"
+                    android:layout_height="32dp"
+                    android:layout_marginEnd="6dp"
+                    android:layout_weight="1"
+                    android:background="@drawable/bg_mage_input"
+                    android:clickable="true"
+                    android:ellipsize="end"
+                    android:focusable="true"
+                    android:gravity="center_vertical"
+                    android:maxLines="1"
+                    android:paddingStart="10dp"
+                    android:paddingEnd="10dp"
+                    android:text="No model loaded · Tap ⚙ Settings to Auto-Download"
+                    android:textColor="#D0C2D6"
+                    android:textSize="11sp" />
+
+                <Button
+                    android:id="@+id/btnTurbo"
+                    android:layout_width="wrap_content"
+                    android:layout_height="32dp"
+                    android:background="@drawable/bg_mage_chip"
+                    android:minWidth="0dp"
+                    android:paddingStart="11dp"
+                    android:paddingEnd="11dp"
+                    android:text="⚡ Turbo: OFF"
+                    android:textAllCaps="false"
+                    android:textColor="#F7A8C8"
+                    android:textSize="11sp"
+                    android:textStyle="bold" />
+            </LinearLayout>
         </LinearLayout>
 
         <!-- Top Source Image [ + ] & Mask Canvas Card -->
@@ -1095,6 +1117,15 @@
                         android:textColor="#D0D0DC"
                         android:textSize="13sp"
                         android:textStyle="bold" />
+
+                    <CheckBox
+                        android:id="@+id/chkTurbo"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="4dp"
+                        android:text="⚡ Turbo Mode (3x-6x faster: LCM 6 steps / 10 steps + 384px + Fast VAE)"
+                        android:textColor="#F7A8C8"
+                        android:textSize="12sp" />
 
                     <LinearLayout
                         android:id="@+id/rowDenoiseQuick"

@@ -188,6 +188,10 @@ class MainActivity : Activity() {
     private lateinit var txtSettingsStatus: TextView
     private lateinit var btnSettingsCancel: Button
     private lateinit var chkUseMirror: CheckBox
+    private lateinit var btnTurbo: Button
+    private lateinit var chkTurbo: CheckBox
+    private var turboEnabled = false
+    private var syncingTurbo = false
     private val logBuffer = StringBuilder()
 
     private val poller = object : Runnable {
@@ -321,6 +325,8 @@ class MainActivity : Activity() {
         txtSettingsStatus = findViewById(R.id.txtSettingsStatus)
         btnSettingsCancel = findViewById(R.id.btnSettingsCancel)
         chkUseMirror = findViewById(R.id.chkUseMirror)
+        btnTurbo = findViewById(R.id.btnTurbo)
+        chkTurbo = findViewById(R.id.chkTurbo)
     }
 
     private fun applyInsets() {
@@ -359,6 +365,10 @@ class MainActivity : Activity() {
         emptySourceOverlay.setOnClickListener { if (!restoringBlocks()) pickUnifiedImage() }
         btnChangeSource.setOnClickListener { if (!restoringBlocks()) pickUnifiedImage() }
         findViewById<Button>(R.id.btnOpenSettings).setOnClickListener { showSettingsScreen(true) }
+        btnTurbo.setOnClickListener { if (!busy) toggleTurbo(fromUser = true) }
+        chkTurbo.setOnCheckedChangeListener { _, isChecked ->
+            if (!syncingTurbo && isChecked != turboEnabled) toggleTurbo(fromUser = true)
+        }
         txtModelQuick.setOnClickListener { showSettingsScreen(true) }
         findViewById<Button>(R.id.btnSettingsBack).setOnClickListener { showSettingsScreen(false) }
         btnSettingsCancel.setOnClickListener { btnCancel.performClick() }
@@ -630,6 +640,8 @@ class MainActivity : Activity() {
             val f = File(p)
             if (f.exists()) loraFile = f
         }
+        turboEnabled = prefs.getBoolean("turboEnabled", false)
+        syncingTurbo = true; chkTurbo.isChecked = turboEnabled; syncingTurbo = false
         prefs.getString("modelPath", null)?.let { p ->
             val f = File(p)
             if (f.exists()) modelFile = f
@@ -668,6 +680,7 @@ class MainActivity : Activity() {
             .putString("modelPath", modelFile?.absolutePath)
             .putString("loraPath", loraFile?.absolutePath)
             .putString("loraStrength", editLoraStrength.text.toString())
+            .putBoolean("turboEnabled", turboEnabled)
             .apply()
     }
 
@@ -2453,6 +2466,7 @@ class MainActivity : Activity() {
         )
         for (id in dlBtns) findViewById<Button>(id).isEnabled = !busy
         refreshDownloadButtonBadges()
+        refreshTurboUi()
         updateOutputPreview()
         btnLoadModel.isEnabled = !busy && modelFile != null
         findViewById<Button>(R.id.btnRestore).apply {
@@ -3044,6 +3058,111 @@ class MainActivity : Activity() {
             else
                 "⬇ Auto-Download: Mesa Turnip Adreno Driver v26 R8 (3.3 MB)"
             setBackgroundResource(if (installed != null) R.drawable.bg_mage_chip_active else R.drawable.bg_mage_btn_secondary)
+        }
+    }
+
+    private fun findLcmLoraFile(): File? {
+        val exact = ModelDownloader.targetFile(this, ModelDownloader.lcmLora)
+        if (ModelDownloader.isDownloaded(this, ModelDownloader.lcmLora)) return exact
+        return ModelStore.dir(this, "loras").listFiles()?.firstOrNull {
+            it.isFile && it.name.contains("lcm", ignoreCase = true) && it.length() > 1_000_000L
+        }
+    }
+
+    private fun refreshTurboUi() {
+        val hasLcm = findLcmLoraFile() != null
+        btnTurbo.isEnabled = !busy
+        chkTurbo.isEnabled = !busy
+        syncingTurbo = true
+        chkTurbo.isChecked = turboEnabled
+        syncingTurbo = false
+        if (turboEnabled) {
+            btnTurbo.text = if (hasLcm) "⚡ Turbo 6x" else "⚡ Turbo 2.5x"
+            btnTurbo.setBackgroundResource(R.drawable.bg_mage_pill_active)
+            btnTurbo.setTextColor(0xFF160912.toInt())
+        } else {
+            btnTurbo.text = "⚡ Turbo: OFF"
+            btnTurbo.setBackgroundResource(R.drawable.bg_mage_chip)
+            btnTurbo.setTextColor(0xFFF7A8C8.toInt())
+        }
+    }
+
+    private fun toggleTurbo(fromUser: Boolean) {
+        if (!turboEnabled) {
+            // Backup current Quality settings before switching into Turbo
+            prefs.edit()
+                .putString("preTurboSteps", editSteps.text.toString())
+                .putString("preTurboCfg", editCfg.text.toString())
+                .putInt("preTurboSampler", spinSampler.selectedItemPosition)
+                .putInt("preTurboScheduler", spinScheduler.selectedItemPosition)
+                .putInt("preTurboSize", spinSize.selectedItemPosition)
+                .putBoolean("preTurboFastVae", chkFastVae.isChecked)
+                .putBoolean("preTurboFlash", chkFlash.isChecked)
+                .putString("preTurboLoraPath", loraFile?.absolutePath ?: "")
+                .putString("preTurboLoraStrength", editLoraStrength.text.toString())
+                .apply()
+
+            turboEnabled = true
+            val lcm = findLcmLoraFile()
+            val size384 = sizes.indexOfFirst { it.value == 384 }.coerceAtLeast(0)
+            chkFastVae.isChecked = true
+            chkFlash.isChecked = true
+            spinSize.setSelection(size384)
+
+            if (lcm != null) {
+                loraFile = lcm
+                editLoraStrength.setText("1.0")
+                val lcmSampler = samplers.indexOfFirst { it.label == "LCM" }.coerceAtLeast(0)
+                val lcmSched = schedulers.indexOfFirst { it.label == "LCM" }.coerceAtLeast(0)
+                spinSampler.setSelection(lcmSampler)
+                spinScheduler.setSelection(lcmSched)
+                editSteps.setText("6")
+                editCfg.setText("1.0")
+                savePrefs()
+                updateUi()
+                txtStatus.text = "⚡ Ultra-Turbo ON: LCM LoRA · 6 steps · CFG 1.0 · 384px (~6x faster!)"
+                appendLog("Turbo 6x ON: LCM LoRA, 6 steps, CFG 1.0, 384px, Fast VAE.")
+                if (fromUser) toast("⚡ Ultra-Turbo 6x ON (6 steps · 384px)!")
+            } else {
+                spinSampler.setSelection(0) // Euler a
+                spinScheduler.setSelection(2) // Karras
+                editSteps.setText("10")
+                editCfg.setText("6.0")
+                savePrefs()
+                updateUi()
+                txtStatus.text = "⚡ Turbo ON: 10 steps · 384px (~2.5x faster)"
+                appendLog("Turbo 2.5x ON: 10 steps, CFG 6.0, 384px, Fast VAE.")
+                if (fromUser && !isFinishing && !isDestroyed) {
+                    android.app.AlertDialog.Builder(this)
+                        .setTitle("⚡ Turbo Mode ON (10 Steps · 384px)")
+                        .setMessage(
+                            "2.5x Faster Turbo is active right now!\n\n" +
+                            "Want 6x Ultra-Turbo (6 steps · ~10-15s output)? Download LCM LoRA (128 MB) once."
+                        )
+                        .setPositiveButton("Download LCM LoRA (128 MB)") { _, _ ->
+                            confirmDownloadSpec(ModelDownloader.lcmLora)
+                        }
+                        .setNegativeButton("Use 10-Step Turbo", null)
+                        .show()
+                }
+            }
+        } else {
+            turboEnabled = false
+            editSteps.setText(prefs.getString("preTurboSteps", "20"))
+            editCfg.setText(prefs.getString("preTurboCfg", "7"))
+            spinSampler.setSelection(prefs.getInt("preTurboSampler", 0).coerceIn(0, samplers.size - 1))
+            spinScheduler.setSelection(prefs.getInt("preTurboScheduler", 2).coerceIn(0, schedulers.size - 1))
+            spinSize.setSelection(prefs.getInt("preTurboSize", 1).coerceIn(0, sizes.size - 1))
+            chkFastVae.isChecked = prefs.getBoolean("preTurboFastVae", true)
+            chkFlash.isChecked = prefs.getBoolean("preTurboFlash", true)
+            val oldLora = prefs.getString("preTurboLoraPath", "") ?: ""
+            loraFile = if (oldLora.isNotEmpty() && File(oldLora).exists()) File(oldLora) else null
+            editLoraStrength.setText(prefs.getString("preTurboLoraStrength", "1.0"))
+            savePrefs()
+            updateUi()
+            txtStatus.text = "Quality mode restored (Steps ${editSteps.text} · Size ${(spinSize.selectedItem as Choice).label})"
+            appendLog("Turbo OFF: restored Quality settings.")
+            if (fromUser) toast("Turbo OFF · Quality mode restored")
         }
     }
 
