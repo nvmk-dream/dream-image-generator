@@ -28,6 +28,10 @@ import android.widget.TextView
 import android.graphics.Color
 import android.text.Editable
 import android.text.TextWatcher
+import android.app.Dialog
+import android.view.Gravity
+import android.widget.FrameLayout
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.Toast
 import org.json.JSONArray
@@ -171,6 +175,17 @@ class MainActivity : Activity() {
     private lateinit var rowPromptCategories: LinearLayout
     private lateinit var rowPromptChips: LinearLayout
     private var selectedChipCategory = "All"
+    private var comparingOutput = false
+    private lateinit var screenHome: View
+    private lateinit var screenSettings: View
+    private lateinit var txtModelQuick: TextView
+    private lateinit var cardOutput: View
+    private lateinit var imgOutputPreview: ImageView
+    private lateinit var btnCompareOutput: Button
+    private lateinit var progressSettings: ProgressBar
+    private lateinit var txtSettingsStatus: TextView
+    private lateinit var btnSettingsCancel: Button
+    private lateinit var chkUseMirror: CheckBox
     private val logBuffer = StringBuilder()
 
     private val poller = object : Runnable {
@@ -221,6 +236,15 @@ class MainActivity : Activity() {
     override fun onStop() {
         super.onStop()
         visible = false
+    }
+
+    @Suppress("DEPRECATION")
+    override fun onBackPressed() {
+        if (::screenSettings.isInitialized && screenSettings.visibility == View.VISIBLE) {
+            showSettingsScreen(false)
+            return
+        }
+        super.onBackPressed()
     }
 
     override fun onPause() {
@@ -285,6 +309,16 @@ class MainActivity : Activity() {
         txtModeHint = findViewById(R.id.txtModeHint)
         rowPromptCategories = findViewById(R.id.rowPromptCategories)
         rowPromptChips = findViewById(R.id.rowPromptChips)
+        screenHome = findViewById(R.id.screenHome)
+        screenSettings = findViewById(R.id.screenSettings)
+        txtModelQuick = findViewById(R.id.txtModelQuick)
+        cardOutput = findViewById(R.id.cardOutput)
+        imgOutputPreview = findViewById(R.id.imgOutputPreview)
+        btnCompareOutput = findViewById(R.id.btnCompareOutput)
+        progressSettings = findViewById(R.id.progressSettings)
+        txtSettingsStatus = findViewById(R.id.txtSettingsStatus)
+        btnSettingsCancel = findViewById(R.id.btnSettingsCancel)
+        chkUseMirror = findViewById(R.id.chkUseMirror)
     }
 
     private fun applyInsets() {
@@ -322,20 +356,17 @@ class MainActivity : Activity() {
         findViewById<Button>(R.id.btnImage).setOnClickListener { if (!restoringBlocks()) pickUnifiedImage() }
         emptySourceOverlay.setOnClickListener { if (!restoringBlocks()) pickUnifiedImage() }
         btnChangeSource.setOnClickListener { if (!restoringBlocks()) pickUnifiedImage() }
-        findViewById<View>(R.id.btnModelDropdown).setOnClickListener { if (!busy) showCheckpoints() }
-        findViewById<Button>(R.id.btnToggleNegative).setOnClickListener {
-            val row = findViewById<View>(R.id.rowNegative)
-            val show = row.visibility != View.VISIBLE
-            row.visibility = if (show) View.VISIBLE else View.GONE
-            findViewById<Button>(R.id.btnToggleNegative).text = if (show) "- Negative" else "+ Negative"
+        findViewById<Button>(R.id.btnOpenSettings).setOnClickListener { showSettingsScreen(true) }
+        txtModelQuick.setOnClickListener { showSettingsScreen(true) }
+        findViewById<Button>(R.id.btnSettingsBack).setOnClickListener { showSettingsScreen(false) }
+        btnSettingsCancel.setOnClickListener { btnCancel.performClick() }
+        btnCompareOutput.setOnClickListener {
+            if (currentResult() == null) return@setOnClickListener
+            comparingOutput = !comparingOutput
+            updateOutputPreview()
         }
-        findViewById<Button>(R.id.btnToggleAdvanced).setOnClickListener {
-            val panel = findViewById<View>(R.id.panelAdvanced)
-            val show = panel.visibility != View.VISIBLE
-            panel.visibility = if (show) View.VISIBLE else View.GONE
-            findViewById<Button>(R.id.btnToggleAdvanced).text =
-                if (show) "Hide Advanced Engine Settings ▴" else "Advanced Engine, Sampling, LoRA & GPU Settings ▾"
-        }
+        imgOutputPreview.setOnClickListener { showZoomOutputDialog() }
+        findViewById<Button>(R.id.btnZoomOutput).setOnClickListener { showZoomOutputDialog() }
         findViewById<Button>(R.id.btnMageClear).setOnClickListener {
             if (busy) return@setOnClickListener
             if (mode == 0 && canvas.hasMask()) {
@@ -476,7 +507,13 @@ class MainActivity : Activity() {
             if (s >= 0) editSeed.setText(s.toString())
         }
         findViewById<Button>(R.id.btnChooseModel).setOnClickListener { pickModel() }
-        findViewById<Button>(R.id.btnDownloadModel).setOnClickListener { if (!busy) showDownloadModelDialog() }
+        findViewById<Button>(R.id.btnDlRv6).setOnClickListener { if (!busy) confirmDownloadSpec(ModelDownloader.checkpoints[0]) }
+        findViewById<Button>(R.id.btnDlRv51).setOnClickListener { if (!busy) confirmDownloadSpec(ModelDownloader.checkpoints[1]) }
+        findViewById<Button>(R.id.btnDlDelib).setOnClickListener { if (!busy) confirmDownloadSpec(ModelDownloader.checkpoints[2]) }
+        findViewById<Button>(R.id.btnDlLora).setOnClickListener { if (!busy) confirmDownloadSpec(ModelDownloader.lcmLora) }
+        findViewById<Button>(R.id.btnDlMotion).setOnClickListener { if (!busy) confirmDownloadSpec(ModelDownloader.motionModule) }
+        findViewById<Button>(R.id.btnDlDescribe).setOnClickListener { if (!busy) confirmDownloadDescribe() }
+        findViewById<Button>(R.id.btnDlTurnip).setOnClickListener { if (!busy) confirmDownloadSpec(ModelDownloader.turnipDriver) }
         btnLoadModel.setOnClickListener { loadModel() }
         findViewById<Button>(R.id.btnRestore).setOnClickListener { toggleRestore() }
         findViewById<Button>(R.id.btnCheckpoints).setOnClickListener { if (!busy) showCheckpoints() }
@@ -545,7 +582,7 @@ class MainActivity : Activity() {
         val cores = try { SdNative.physicalCores() } catch (t: Throwable) { 4 }
         editThreads.setText(prefs.getString("threads", cores.coerceIn(1, 4).toString()))
         spinSampler.setSelection(prefs.getInt("sampler", 0))
-        spinScheduler.setSelection(prefs.getInt("scheduler", 0))
+        spinScheduler.setSelection(prefs.getInt("scheduler", 2))
         spinSize.setSelection(prefs.getInt("size", 1))
         spinArea.setSelection(prefs.getInt("area", 0))
         spinWeights.setSelection(prefs.getInt("weights", 0))
@@ -569,7 +606,7 @@ class MainActivity : Activity() {
         // Looked up here, not inside apply{}: there findViewById would search inside the SeekBar.
         val featherLabel: TextView = findViewById(R.id.txtFeather)
         findViewById<SeekBar>(R.id.seekFeather).apply {
-            progress = prefs.getInt("feather", 12)
+            progress = prefs.getInt("feather", 16)
             val label = featherLabel
             fun show(p: Int) { label.text = "Edge feather: " + when { p < 5 -> "sharp"; p < 25 -> "normal"; p < 60 -> "soft"; else -> "very soft" } }
             show(progress)
@@ -1797,6 +1834,7 @@ class MainActivity : Activity() {
     }
 
     private fun clearResults() {
+        comparingOutput = false
         canvas.result = null
         canvas.showResult = false
         results.forEach { it.recycle() }
@@ -2176,9 +2214,13 @@ class MainActivity : Activity() {
             WorkService.finish(this, status, announce = !visible)
         }
         progress.isIndeterminate = b
+        progressSettings.isIndeterminate = b
+        txtSettingsStatus.text = status
         if (!b) {
             progress.isIndeterminate = false
             progress.progress = 0
+            progressSettings.isIndeterminate = false
+            progressSettings.progress = 0
             pollNative()
         } else {
             ui.removeCallbacks(poller)
@@ -2202,7 +2244,12 @@ class MainActivity : Activity() {
             progress.progress = step
             val t = SdNative.lastStepTime()
             val speed = if (t > 0) " · ${"%.1f".format(t)}s/it" else ""
-            txtStatus.text = imgLabel + "Step $step/$total$speed" + if (stage.isNotEmpty()) " · $stage" else ""
+            val statusText = imgLabel + "Step $step/$total$speed" + if (stage.isNotEmpty()) " · $stage" else ""
+            txtStatus.text = statusText
+            txtSettingsStatus.text = statusText
+            progressSettings.isIndeterminate = false
+            progressSettings.max = total
+            progressSettings.progress = step
             WorkService.update(this, imgLabel + "Step $step/$total$speed", step, total)
         } else if (stage.isNotEmpty() && !txtStatus.text.contains("Step ")) {
             txtStatus.text = stage
@@ -2243,7 +2290,19 @@ class MainActivity : Activity() {
         if (mode == 1) canvas.previewHint = "Tap Source Image to choose a photo"
         if (mode == 2) canvas.previewHint = "Type a prompt and tap Create"
         btnCancel.isEnabled = busy && (loaded || downloadingModel)
-        findViewById<Button>(R.id.btnDownloadModel).isEnabled = !busy
+        btnSettingsCancel.isEnabled = btnCancel.isEnabled
+        btnSettingsCancel.visibility = if (busy) View.VISIBLE else View.GONE
+        txtModelQuick.text = when {
+            loaded -> "Model: $loadedModelName (Ready · Tap ⚙ for Settings)"
+            modelFile != null -> "Model: ${modelFile!!.name} (Not loaded · Tap ⚙ to Load)"
+            else -> "No model loaded · Tap ⚙ Settings to Auto-Download"
+        }
+        val dlBtns = listOf(
+            R.id.btnDlRv6, R.id.btnDlRv51, R.id.btnDlDelib,
+            R.id.btnDlLora, R.id.btnDlMotion, R.id.btnDlDescribe, R.id.btnDlTurnip
+        )
+        for (id in dlBtns) findViewById<Button>(id).isEnabled = !busy
+        updateOutputPreview()
         btnLoadModel.isEnabled = !busy && modelFile != null
         findViewById<Button>(R.id.btnRestore).apply {
             visibility = if (mode == 0 || mode == 1) View.VISIBLE else View.GONE
@@ -2267,7 +2326,7 @@ class MainActivity : Activity() {
         } ?: ("GPU driver: system" + if (customDriverActive) " (restart the app to apply)" else "")
         txtLora.text = loraFile?.let { "LoRA: ${it.name}" } ?: "LoRA: none (optional add-on, e.g. an LCM LoRA for 4–8 step runs)"
         btnSave.isEnabled = !busy && currentResult() != null
-        btnSave.text = if (autoSaved && currentResult() != null) "Saved ✓ (save again)" else "Save"
+        btnSave.text = if (autoSaved && currentResult() != null) "⬇ Downloaded ✓" else "⬇ Download PNG"
         btnUseResult.isEnabled = !busy && currentResult() != null
         btnToggle.isEnabled = canvas.result != null
         btnToggle.text = if (canvas.showResult) "Original" else "Result"
@@ -2633,81 +2692,247 @@ class MainActivity : Activity() {
             .show()
     }
 
-    // ---------------------------------------------------------------- In-app Model Downloader
+    // ---------------------------------------------------------------- Output Preview, Zoom & Settings Screen
+
+    private fun showSettingsScreen(show: Boolean) {
+        screenSettings.visibility = if (show) View.VISIBLE else View.GONE
+        screenHome.visibility = if (show) View.GONE else View.VISIBLE
+        if (!show) savePrefs()
+        updateUi()
+    }
+
+    private fun updateOutputPreview() {
+        val res = currentResult()
+        if (res == null) {
+            cardOutput.visibility = View.GONE
+            imgOutputPreview.setImageDrawable(null)
+            return
+        }
+        cardOutput.visibility = View.VISIBLE
+        val orig = if (mode == 0) canvas.image else (stylizeSource ?: canvas.image)
+        val shown = if (comparingOutput && orig != null) orig else res
+        imgOutputPreview.setImageBitmap(shown)
+        btnCompareOutput.text = if (comparingOutput) "Showing: Original" else "Before / After"
+        btnCompareOutput.setBackgroundResource(if (comparingOutput) R.drawable.bg_mage_chip_active else R.drawable.bg_mage_chip)
+    }
+
+    private fun showZoomOutputDialog() {
+        val res = currentResult() ?: return
+        val orig = if (mode == 0) canvas.image else (stylizeSource ?: canvas.image)
+        var showOrig = false
+
+        val dlg = Dialog(this, android.R.style.Theme_Black_NoTitleBar_Fullscreen)
+        val root = FrameLayout(this).apply {
+            setBackgroundColor(Color.parseColor("#08080A"))
+        }
+        val zoomView = ZoomImageView(this).apply {
+            bitmap = res
+        }
+        root.addView(zoomView, FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.MATCH_PARENT,
+            FrameLayout.LayoutParams.MATCH_PARENT
+        ))
+
+        val d = resources.displayMetrics.density
+        val topBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding((12 * d).toInt(), (14 * d).toInt(), (12 * d).toInt(), (10 * d).toInt())
+            setBackgroundColor(Color.parseColor("#AA0B0B0E"))
+        }
+        val hint = TextView(this).apply {
+            text = "Pinch to zoom · Double-tap"
+            textSize = 12f
+            setTextColor(Color.parseColor("#CCCCCC"))
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        val btnClose = Button(this).apply {
+            text = "✕ Close"
+            isAllCaps = false
+            textSize = 12f
+            setTextColor(Color.WHITE)
+            setBackgroundResource(R.drawable.bg_mage_btn_secondary)
+            setOnClickListener { dlg.dismiss() }
+        }
+        topBar.addView(hint)
+        topBar.addView(btnClose)
+        root.addView(topBar, FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.MATCH_PARENT,
+            FrameLayout.LayoutParams.WRAP_CONTENT,
+            Gravity.TOP
+        ))
+
+        val botBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding((12 * d).toInt(), (10 * d).toInt(), (12 * d).toInt(), (14 * d).toInt())
+            setBackgroundColor(Color.parseColor("#CC141418"))
+        }
+        val btnCmp = Button(this).apply {
+            text = "Before / After"
+            isAllCaps = false
+            textSize = 13f
+            setTextColor(Color.WHITE)
+            setBackgroundResource(R.drawable.bg_mage_btn_secondary)
+            layoutParams = LinearLayout.LayoutParams(0, (44 * d).toInt(), 1f).apply { marginEnd = (8 * d).toInt() }
+            setOnClickListener {
+                if (orig == null) return@setOnClickListener
+                showOrig = !showOrig
+                zoomView.bitmap = if (showOrig) orig else res
+                text = if (showOrig) "Showing Original" else "Before / After"
+            }
+        }
+        val btnDl = Button(this).apply {
+            text = "⬇ Download PNG"
+            isAllCaps = false
+            textSize = 13f
+            setTextColor(Color.parseColor("#0B0B0E"))
+            setBackgroundResource(R.drawable.bg_mage_btn_primary)
+            layoutParams = LinearLayout.LayoutParams(0, (44 * d).toInt(), 1f)
+            setOnClickListener { saveResult() }
+        }
+        botBar.addView(btnCmp)
+        botBar.addView(btnDl)
+        root.addView(botBar, FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.MATCH_PARENT,
+            FrameLayout.LayoutParams.WRAP_CONTENT,
+            Gravity.BOTTOM
+        ))
+
+        dlg.setContentView(root)
+        dlg.show()
+    }
+
+    // ---------------------------------------------------------------- In-app Model Auto-Downloader (All Models)
 
     private fun showDownloadModelDialog() {
         if (busy) return
-        val specs = ModelDownloader.catalog
+        val specs = ModelDownloader.checkpoints
         val labels = specs.map { "${it.title}\n${it.subtitle}" }.toTypedArray()
         var chosen = 0
-        val chkMirror = CheckBox(this).apply {
-            text = "Use hf-mirror.com (try if Hugging Face is slow)"
-            setTextColor(Color.parseColor("#DDDDDD"))
-            setPadding(40, 12, 24, 8)
-        }
         android.app.AlertDialog.Builder(this)
             .setTitle("Download SD 1.5 Inpaint Model (Offline · No Filter)")
             .setSingleChoiceItems(labels, 0) { _, which -> chosen = which }
-            .setView(chkMirror)
-            .setPositiveButton("Next") { _, _ ->
-                confirmModelDownloadPermission(specs[chosen], chkMirror.isChecked)
-            }
-            .setNeutralButton("Pick file") { _, _ -> pickModel() }
+            .setPositiveButton("Next") { _, _ -> confirmDownloadSpec(specs[chosen]) }
+            .setNeutralButton("Open Settings") { _, _ -> showSettingsScreen(true) }
             .setNegativeButton("Cancel", null)
             .show()
     }
 
-    private fun confirmModelDownloadPermission(spec: ModelDownloader.Spec, useMirror: Boolean) {
-        val part = File(ModelStore.dir(this, "models"), "${spec.fileName}.part")
+    private fun confirmDownloadSpec(spec: ModelDownloader.Spec) {
+        if (busy) return
+        val useMirror = chkUseMirror.isChecked
+        val dir = if (spec.id == "turnip_v840") File(filesDir, "tmp_dl") else ModelStore.dir(this, spec.folder)
+        val part = File(dir, "${spec.fileName}.part")
         val resumeNote = if (part.exists() && part.length() > 1024 * 1024) {
             "\n• Resuming from ${ModelStore.gb(part.length())}"
         } else ""
+        val sizeStr = if (spec.approxBytes >= 1_000_000_000L) ModelStore.gb(spec.approxBytes) else "${spec.approxBytes / (1024 * 1024)} MB"
         android.app.AlertDialog.Builder(this)
             .setTitle("Download Permission")
             .setMessage(
-                "Allow downloading ${spec.title} (~1.99 GB) over your Internet connection?\n\n" +
-                "• Saved inside app storage (runs 100% offline afterwards)" +
-                "\n• Free space needed: ~2.2 GB" +
+                "Allow downloading ${spec.title} (~$sizeStr) over your Internet connection?\n\n" +
+                "• ${spec.subtitle}\n" +
+                "• Runs 100% offline once downloaded" +
                 resumeNote
             )
             .setPositiveButton("OK · Auto Download") { _, _ ->
-                startModelDownload(spec, useMirror)
+                startSpecDownload(spec, useMirror)
             }
             .setNegativeButton("Cancel", null)
             .show()
     }
 
-    private fun startModelDownload(spec: ModelDownloader.Spec, useMirror: Boolean) {
+    private fun confirmDownloadDescribe() {
+        if (busy) return
+        val useMirror = chkUseMirror.isChecked
+        android.app.AlertDialog.Builder(this)
+            .setTitle("Download Permission")
+            .setMessage(
+                "Allow downloading Florence-2 Describe Model (4 ONNX files, ~262 MB total) over Internet?\n\n" +
+                "• Automatically describes photos into your Prompt box offline"
+            )
+            .setPositiveButton("OK · Auto Download") { _, _ ->
+                startDescribeBundleDownload(useMirror)
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun updateDownloadProgressUi(label: String, done: Long, total: Long) {
+        val pct = if (total > 0) ((done * 1000L) / total).toInt().coerceIn(0, 1000) else 0
+        progress.isIndeterminate = total <= 0
+        progressSettings.isIndeterminate = total <= 0
+        if (total > 0) {
+            progress.max = 1000; progress.progress = pct
+            progressSettings.max = 1000; progressSettings.progress = pct
+        }
+        val sizeText = if (total >= 500L * 1024 * 1024)
+            "${ModelStore.gb(done)} / ${ModelStore.gb(total)}"
+        else
+            "${done / (1024 * 1024)} MB / ${maxOf(1L, total / (1024 * 1024))} MB"
+        val msg = "$label: $sizeText"
+        txtStatus.text = msg
+        txtSettingsStatus.text = msg
+        WorkService.update(this, msg, pct, 1000)
+    }
+
+    private fun startSpecDownload(spec: ModelDownloader.Spec, useMirror: Boolean) {
         if (busy) return
         downloadingModel = true
         btnCancel.text = "Cancel"
         setBusy(true, "Starting download: ${spec.title}…")
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        appendLog("Downloading ${spec.fileName} (${if (useMirror) "hf-mirror" else "huggingface.co"})…")
+        appendLog("Downloading ${spec.fileName}…")
 
         thread(name = "sd-download") {
             try {
-                val file = ModelDownloader.download(this, spec, useMirror) { done, total ->
+                val targetDir = if (spec.id == "turnip_v840") File(filesDir, "tmp_dl") else null
+                val clearOther = spec.id == "lcm_lora" || spec.id == "motion_v3"
+                val file = ModelDownloader.downloadSpec(this, spec, useMirror, targetDir, clearOther) { done, total ->
+                    ui.post { updateDownloadProgressUi(spec.title, done, total) }
+                }
+                if (spec.id == "turnip_v840") {
+                    val info = GpuDriver.install(this, Uri.fromFile(file))
+                    file.delete()
                     ui.post {
-                        val pct = if (total > 0) ((done * 1000L) / total).toInt().coerceIn(0, 1000) else 0
-                        progress.isIndeterminate = total <= 0
-                        if (total > 0) {
-                            progress.max = 1000
-                            progress.progress = pct
-                        }
-                        val msg = "Downloading ${spec.title}: ${ModelStore.gb(done)} / ${ModelStore.gb(total)}"
-                        txtStatus.text = msg
-                        WorkService.update(this, msg, pct, 1000)
+                        downloadingModel = false
+                        window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                        prefs.edit().putBoolean("driverEnabled", true).apply()
+                        setBusy(false, "Installed driver: ${info.name}")
+                        appendLog("Turnip driver installed: ${info.name}. Restart app and pick GPU (Vulkan).")
+                        toast("Driver installed! Restart app to activate.")
                     }
+                    return@thread
                 }
                 ui.post {
                     downloadingModel = false
-                    modelFile = file
-                    savePrefs()
                     window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-                    setBusy(false, "Downloaded ${file.name}")
-                    appendLog("Download complete: ${file.name} (${ModelStore.gb(file.length())})")
-                    loadModel()
+                    when (spec.folder) {
+                        "models" -> {
+                            modelFile = file
+                            savePrefs()
+                            setBusy(false, "Downloaded ${file.name}")
+                            appendLog("Download complete: ${file.name} (${ModelStore.gb(file.length())})")
+                            loadModel()
+                        }
+                        "loras" -> {
+                            loraFile = file
+                            spinSampler.setSelection(samplers.indexOfFirst { it.label == "LCM" })
+                            spinScheduler.setSelection(0)
+                            editSteps.setText("6")
+                            editCfg.setText("1.0")
+                            savePrefs()
+                            setBusy(false, "LCM LoRA ready (6 steps, CFG 1.0)")
+                            appendLog("LCM LoRA installed: ${file.name}. Sampler set to LCM, 6 steps, CFG 1.0.")
+                            toast("LCM LoRA ready! 5-6 steps Fast Mode active.")
+                        }
+                        "motion" -> {
+                            savePrefs()
+                            setBusy(false, "Motion module ready: ${file.name}")
+                            appendLog("Motion module installed: ${file.name}. Tap Load while on Video tab.")
+                            toast("Motion module ready!")
+                        }
+                    }
                 }
             } catch (t: Throwable) {
                 ui.post {
@@ -2716,6 +2941,39 @@ class MainActivity : Activity() {
                     val msg = t.message ?: "Download failed"
                     setBusy(false, msg)
                     appendLog("Download stopped: $msg")
+                    toast(msg)
+                }
+            }
+        }
+    }
+
+    private fun startDescribeBundleDownload(useMirror: Boolean) {
+        if (busy) return
+        downloadingModel = true
+        btnCancel.text = "Cancel"
+        setBusy(true, "Starting Florence-2 download (4 files)…")
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        appendLog("Downloading Florence-2 Describe bundle (4 ONNX files)…")
+
+        thread(name = "sd-download-describe") {
+            try {
+                ModelDownloader.downloadDescribeBundle(this, useMirror) { idx, count, title, done, total ->
+                    ui.post { updateDownloadProgressUi("($idx/$count) $title", done, total) }
+                }
+                ui.post {
+                    downloadingModel = false
+                    window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                    setBusy(false, "Florence-2 Describe model ready")
+                    appendLog("Describe model bundle downloaded and ready.")
+                    toast("Describe model ready!")
+                }
+            } catch (t: Throwable) {
+                ui.post {
+                    downloadingModel = false
+                    window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                    val msg = t.message ?: "Download failed"
+                    setBusy(false, msg)
+                    appendLog("Describe download stopped: $msg")
                     toast(msg)
                 }
             }

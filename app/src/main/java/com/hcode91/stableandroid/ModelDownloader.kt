@@ -8,43 +8,122 @@ import java.net.HttpURLConnection
 import java.net.URL
 
 /**
- * Resumable Hugging Face checkpoint downloader modeled after facefusion-mobile's
- * ModelDownload: streams into <name>.part with HTTP Range resume, follows CDN
- * redirects preserving Range headers, validates free storage and safetensors
- * header, and only executes when explicitly confirmed by the user.
+ * Resumable downloader for every offline model/driver supported by the app:
+ *  - SD 1.5 Inpainting Checkpoints (.safetensors)
+ *  - LCM Speed LoRA (.safetensors)
+ *  - AnimateDiff Motion Module (.ckpt)
+ *  - Florence-2 Describe Models (4 quantized .onnx files)
+ *  - Turnip Custom Adreno GPU Driver (.zip from GitHub Releases)
  */
 object ModelDownloader {
 
     data class Spec(
+        val id: String,
         val title: String,
         val subtitle: String,
         val fileName: String,
         val repoPath: String,
         val approxBytes: Long,
+        val folder: String = "models",
+        val isSafetensors: Boolean = true,
+        val directUrl: String? = null,
     )
 
-    val catalog = listOf(
+    val checkpoints = listOf(
         Spec(
+            id = "rv6",
             title = "Realistic Vision V6.0 Inpaint (FP16)",
-            subtitle = "Best photorealistic & uncensored anatomy · 1.99 GB",
+            subtitle = "Best photorealistic & dress-to-undress / anatomy · 1.99 GB",
             fileName = "Realistic_Vision_V6.0_NV_B1_inpainting_fp16.safetensors",
             repoPath = "SG161222/Realistic_Vision_V6.0_B1_noVAE/resolve/main/Realistic_Vision_V6.0_NV_B1_inpainting_fp16.safetensors",
             approxBytes = 2_132_000_000L,
         ),
         Spec(
+            id = "rv51",
             title = "Realistic Vision V5.1 Inpaint (FP16)",
-            subtitle = "Natural skin & body proportions · 1.99 GB",
+            subtitle = "Natural skin tones & realistic proportions · 1.99 GB",
             fileName = "Realistic_Vision_V5.1_fp16-no-ema-inpainting.safetensors",
             repoPath = "SG161222/Realistic_Vision_V5.1_noVAE/resolve/main/Realistic_Vision_V5.1_fp16-no-ema-inpainting.safetensors",
             approxBytes = 2_132_000_000L,
         ),
         Spec(
+            id = "delib6",
             title = "Deliberate v6 Inpaint",
             subtitle = "Uncensored realistic & creative edits · 1.99 GB",
             fileName = "Deliberate_v6-inpainting.safetensors",
             repoPath = "XpucT/Deliberate/resolve/main/Deliberate_v6-inpainting.safetensors",
             approxBytes = 2_132_000_000L,
         ),
+    )
+
+    val lcmLora = Spec(
+        id = "lcm_lora",
+        title = "LCM LoRA SD 1.5 (Speed 4-6 Steps)",
+        subtitle = "3x-5x faster output generation · 128 MB",
+        fileName = "lcm-lora-sdv1-5.safetensors",
+        repoPath = "latent-consistency/lcm-lora-sdv1-5/resolve/main/pytorch_lora_weights.safetensors",
+        approxBytes = 135_000_000L,
+        folder = "loras",
+    )
+
+    val motionModule = Spec(
+        id = "motion_v3",
+        title = "AnimateDiff v3 Motion Module",
+        subtitle = "Required for Video tab animations · 1.56 GB",
+        fileName = "v3_sd15_mm.ckpt",
+        repoPath = "guoyww/animatediff/resolve/main/v3_sd15_mm.ckpt",
+        approxBytes = 1_673_000_000L,
+        folder = "motion",
+    )
+
+    val describeFiles = listOf(
+        Spec(
+            id = "florence_vision",
+            title = "Florence-2 Vision Encoder",
+            subtitle = "Describe Image (1/4) · 89 MB",
+            fileName = "vision_encoder.onnx",
+            repoPath = "onnx-community/Florence-2-base-ft/resolve/main/onnx/vision_encoder_quantized.onnx",
+            approxBytes = 94_000_000L,
+            isSafetensors = false,
+        ),
+        Spec(
+            id = "florence_embed",
+            title = "Florence-2 Embed Tokens",
+            subtitle = "Describe Image (2/4) · 38 MB",
+            fileName = "embed_tokens.onnx",
+            repoPath = "onnx-community/Florence-2-base-ft/resolve/main/onnx/embed_tokens_quantized.onnx",
+            approxBytes = 40_000_000L,
+            isSafetensors = false,
+        ),
+        Spec(
+            id = "florence_enc",
+            title = "Florence-2 Encoder",
+            subtitle = "Describe Image (3/4) · 42 MB",
+            fileName = "encoder_model.onnx",
+            repoPath = "onnx-community/Florence-2-base-ft/resolve/main/onnx/encoder_model_quantized.onnx",
+            approxBytes = 44_000_000L,
+            isSafetensors = false,
+        ),
+        Spec(
+            id = "florence_dec",
+            title = "Florence-2 Decoder",
+            subtitle = "Describe Image (4/4) · 93 MB",
+            fileName = "decoder_model.onnx",
+            repoPath = "onnx-community/Florence-2-base-ft/resolve/main/onnx/decoder_model_quantized.onnx",
+            approxBytes = 98_000_000L,
+            isSafetensors = false,
+        ),
+    )
+
+    val turnipDriver = Spec(
+        id = "turnip_v840",
+        title = "Turnip Adreno GPU Driver (v840)",
+        subtitle = "Custom Vulkan driver for Snapdragon GPUs · 16.6 MB",
+        fileName = "Qualcomm_840_adpkg.zip",
+        repoPath = "",
+        approxBytes = 17_500_000L,
+        isSafetensors = false,
+        directUrl = "https://github.com/K11MCH1/AdrenoToolsDrivers/releases/download/v840/Qualcomm_840_adpkg.zip",
     )
 
     @Volatile
@@ -54,20 +133,19 @@ object ModelDownloader {
         cancelled = true
     }
 
-    fun resetCancel() {
-        cancelled = false
-    }
-
-    fun download(
+    fun downloadSpec(
         ctx: Context,
         spec: Spec,
         useMirror: Boolean,
+        targetDir: File? = null,
+        clearOtherInDir: Boolean = false,
         onProgress: (downloaded: Long, total: Long) -> Unit,
     ): File {
         cancelled = false
-        val dir = ModelStore.dir(ctx, "models")
+        val dir = targetDir ?: ModelStore.dir(ctx, spec.folder)
+        dir.mkdirs()
         val dest = File(dir, spec.fileName)
-        if (dest.exists() && dest.length() > 900L * 1024 * 1024 && ModelStore.checkFile(dest) == null) {
+        if (dest.exists() && dest.length() > 1_000_000L && (!spec.isSafetensors || ModelStore.checkFile(dest) == null)) {
             onProgress(dest.length(), dest.length())
             return dest
         }
@@ -75,7 +153,7 @@ object ModelDownloader {
         val part = File(dir, "${spec.fileName}.part")
         var existing = if (part.exists()) part.length() else 0L
 
-        val needed = (spec.approxBytes - existing).coerceAtLeast(0L) + 250L * 1024 * 1024
+        val needed = (spec.approxBytes - existing).coerceAtLeast(0L) + 200L * 1024 * 1024
         val avail = StatFs(dir.path).availableBytes
         if (avail < needed) {
             throw IllegalStateException(
@@ -83,20 +161,18 @@ object ModelDownloader {
             )
         }
 
-        val host = if (useMirror) "https://hf-mirror.com/" else "https://huggingface.co/"
-        val urlStr = host + spec.repoPath
+        val urlStr = spec.directUrl ?: ((if (useMirror) "https://hf-mirror.com/" else "https://huggingface.co/") + spec.repoPath)
 
         val conn = openWithRedirects(urlStr, existing)
         try {
             val code = conn.responseCode
             val append: Boolean
             val total: Long
-
             when (code) {
                 HttpURLConnection.HTTP_PARTIAL -> {
                     append = true
-                    val contentRange = conn.getHeaderField("Content-Range")
-                    val rangeTotal = contentRange?.substringAfterLast('/')?.toLongOrNull() ?: -1L
+                    val cr = conn.getHeaderField("Content-Range")
+                    val rangeTotal = cr?.substringAfterLast('/')?.toLongOrNull() ?: -1L
                     val cl = conn.contentLengthLong
                     total = when {
                         rangeTotal > 0 -> rangeTotal
@@ -111,58 +187,76 @@ object ModelDownloader {
                     total = if (cl > 0) cl else spec.approxBytes
                 }
                 416 -> {
-                    // Range past end; reset and download cleanly if invalid.
                     conn.disconnect()
                     part.delete()
-                    return downloadFresh(urlStr, part, dest, spec.approxBytes, onProgress)
+                    return downloadFresh(urlStr, part, dest, spec, clearOtherInDir, dir, onProgress)
                 }
                 else -> throw IllegalStateException("Server returned HTTP $code")
             }
-
             streamToPart(conn, part, existing, total, append, onProgress)
         } finally {
             conn.disconnect()
         }
 
-        val err = ModelStore.checkFile(part)
-        if (err != null) {
-            part.delete()
-            throw IllegalStateException("Downloaded file check failed: $err")
-        }
-        if (dest.exists()) dest.delete()
-        if (!part.renameTo(dest)) {
-            throw IllegalStateException("Could not save downloaded model file")
-        }
+        finalizeFile(part, dest, spec, clearOtherInDir, dir)
         return dest
+    }
+
+    fun downloadDescribeBundle(
+        ctx: Context,
+        useMirror: Boolean,
+        onProgress: (index: Int, totalFiles: Int, title: String, downloaded: Long, total: Long) -> Unit,
+    ) {
+        val dir = File(ctx.filesDir, "describe").apply { mkdirs() }
+        describeFiles.forEachIndexed { idx, spec ->
+            if (cancelled) throw InterruptedException("Download cancelled")
+            downloadSpec(ctx, spec, useMirror, targetDir = dir, clearOtherInDir = false) { d, t ->
+                onProgress(idx + 1, describeFiles.size, spec.title, d, t)
+            }
+        }
     }
 
     private fun downloadFresh(
         urlStr: String,
         part: File,
         dest: File,
-        approxBytes: Long,
+        spec: Spec,
+        clearOtherInDir: Boolean,
+        dir: File,
         onProgress: (downloaded: Long, total: Long) -> Unit,
     ): File {
         val conn = openWithRedirects(urlStr, 0L)
         try {
             val code = conn.responseCode
-            if (code != HttpURLConnection.HTTP_OK) {
-                throw IllegalStateException("Server returned HTTP $code")
-            }
+            if (code != HttpURLConnection.HTTP_OK) throw IllegalStateException("Server returned HTTP $code")
             val cl = conn.contentLengthLong
-            val total = if (cl > 0) cl else approxBytes
+            val total = if (cl > 0) cl else spec.approxBytes
             streamToPart(conn, part, 0L, total, false, onProgress)
         } finally {
             conn.disconnect()
         }
-        val err = ModelStore.checkFile(part)
-        if (err != null) {
+        finalizeFile(part, dest, spec, clearOtherInDir, dir)
+        return dest
+    }
+
+    private fun finalizeFile(part: File, dest: File, spec: Spec, clearOtherInDir: Boolean, dir: File) {
+        if (spec.isSafetensors) {
+            val err = ModelStore.checkFile(part)
+            if (err != null) {
+                part.delete()
+                throw IllegalStateException("Downloaded file check failed: $err")
+            }
+        } else if (part.length() < 100_000L) {
             part.delete()
-            throw IllegalStateException("Downloaded file check failed: $err")
+            throw IllegalStateException("Downloaded file is too small (${part.length()} bytes)")
+        }
+        if (clearOtherInDir) {
+            dir.listFiles()?.forEach { if (it != dest && it != part) it.delete() }
         }
         if (dest.exists()) dest.delete()
-        if (!part.renameTo(dest)) throw IllegalStateException("Could not save downloaded model file")
-        return dest
+        if (!part.renameTo(dest)) {
+            throw IllegalStateException("Could not save ${spec.fileName}")
+        }
     }
 
     private fun streamToPart(
@@ -180,7 +274,7 @@ object ModelDownloader {
             FileOutputStream(part, append).use { out ->
                 val buf = ByteArray(256 * 1024)
                 while (true) {
-                    if (cancelled) throw InterruptedException("Download cancelled (progress kept)")
+                    if (cancelled) throw InterruptedException("Download cancelled (progress saved)")
                     val n = input.read(buf)
                     if (n < 0) break
                     out.write(buf, 0, n)
@@ -206,9 +300,7 @@ object ModelDownloader {
                 connectTimeout = 25_000
                 readTimeout = 45_000
                 setRequestProperty("User-Agent", "InpaintSD-Android/1.0")
-                if (rangeOffset > 0L) {
-                    setRequestProperty("Range", "bytes=$rangeOffset-")
-                }
+                if (rangeOffset > 0L) setRequestProperty("Range", "bytes=$rangeOffset-")
             }
             val code = c.responseCode
             if (code in 300..399) {
