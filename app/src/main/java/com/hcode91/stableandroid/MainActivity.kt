@@ -2557,7 +2557,7 @@ class MainActivity : Activity() {
                     setOnLongClickListener {
                         android.app.AlertDialog.Builder(this@MainActivity)
                             .setTitle("Remove custom chip?")
-                            .setMessage("Delete "$tag" from custom chips?")
+                            .setMessage("Delete '$tag' from custom chips?")
                             .setPositiveButton("Delete") { _, _ ->
                                 val list = loadCustomChips().filterNot { it.equals(tag, ignoreCase = true) }
                                 saveCustomChips(list)
@@ -2607,7 +2607,7 @@ class MainActivity : Activity() {
                     saveCustomChips(list)
                 }
                 renderPromptChips()
-                toast("Added "$tag" (long-press to remove)")
+                toast("Added '$tag' (long-press to remove)")
             }
             .setNegativeButton("Cancel", null)
             .show()
