@@ -257,6 +257,7 @@
                 <Button android:id="@+id/btnUndo" style="@style/ToolBtn" android:text="Undo" />
                 <Button android:id="@+id/btnClear" style="@style/ToolBtn" android:text="Clear Mask" />
                 <Button android:id="@+id/btnInvert" style="@style/ToolBtn" android:text="Invert" />
+                <Button android:id="@+id/btnExpand" style="@style/ToolBtn" android:text="Expand ↓" android:textColor="#F7A8C8" android:textStyle="bold" />
                 <Button android:id="@+id/btnFit" style="@style/ToolBtn" android:text="Fit" />
                 <Button android:id="@+id/btnToggle" style="@style/ToolBtn" android:text="Result" />
             </LinearLayout>

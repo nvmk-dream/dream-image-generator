@@ -26,6 +26,7 @@ import android.widget.SeekBar
 import android.widget.Spinner
 import android.widget.TextView
 import android.graphics.Color
+import android.graphics.Paint
 import android.text.Editable
 import android.text.TextWatcher
 import android.app.Dialog
@@ -416,6 +417,7 @@ class MainActivity : Activity() {
         findViewById<Button>(R.id.btnUndo).setOnClickListener { canvas.undo() }
         findViewById<Button>(R.id.btnClear).setOnClickListener { canvas.clearMask() }
         findViewById<Button>(R.id.btnInvert).setOnClickListener { canvas.invertMask() }
+        findViewById<Button>(R.id.btnExpand).setOnClickListener { if (!busy && !restoringBlocks()) showExpandDialog() }
         findViewById<Button>(R.id.btnFit).setOnClickListener { canvas.resetView() }
         btnToggle.setOnClickListener {
             if (canvas.result != null && !restoringBlocks()) {
@@ -770,6 +772,152 @@ class MainActivity : Activity() {
             "Photo ${bmp.width}×${bmp.height} ready. Enter prompt & tap Direct Edit."
         else
             "Photo ${bmp.width}×${bmp.height} ready. Paint mask over area to edit."
+        updateUi()
+    }
+
+    private fun showExpandDialog() {
+        if (canvas.image == null) { toast("Upload a Source Image first"); return }
+        val options = arrayOf(
+            "Expand Bottom +60% (Half → Full Body · Default)",
+            "Expand Bottom +35% (Waist / Thighs)",
+            "Expand All Sides +30% (Zoom Out)",
+        )
+        var chosen = 0
+        android.app.AlertDialog.Builder(this)
+            .setTitle("Expand Canvas (Outpaint)")
+            .setSingleChoiceItems(options, 0) { _, which -> chosen = which }
+            .setPositiveButton("Expand Now") { _, _ -> expandCanvas(chosen) }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun expandCanvas(option: Int) {
+        val rawSrc = canvas.image ?: return
+        if (canvas.restoring) {
+            canvas.finishRestore()?.recycle()
+            restoreOrigTemp?.recycle(); restoreOrigTemp = null
+        }
+        clearResults()
+        clearCreateResults()
+
+        // Cap working dimensions safely so expanded canvas stays <= 1280px on long side
+        val rawW = rawSrc.width
+        val rawH = rawSrc.height
+        val targetPadL = if (option == 2) (rawW * 0.30f).toInt().coerceAtLeast(32) else 0
+        val targetPadR = targetPadL
+        val targetPadT = if (option == 2) (rawH * 0.30f).toInt().coerceAtLeast(32) else 0
+        val targetPadB = when (option) {
+            0 -> (rawH * 0.60f).toInt().coerceAtLeast(64)
+            1 -> (rawH * 0.35f).toInt().coerceAtLeast(48)
+            else -> targetPadT
+        }
+        val estW = rawW + targetPadL + targetPadR
+        val estH = rawH + targetPadT + targetPadB
+        val maxSide = 1280f
+        val down = if (maxOf(estW, estH) > maxSide) maxSide / maxOf(estW, estH) else 1f
+        val srcW = maxOf(64, (rawW * down).toInt())
+        val srcH = maxOf(64, (rawH * down).toInt())
+        val padL = (targetPadL * down).toInt()
+        val padR = (targetPadR * down).toInt()
+        val padT = (targetPadT * down).toInt()
+        val padB = maxOf(32, (targetPadB * down).toInt())
+        val newW = srcW + padL + padR
+        val newH = srcH + padT + padB
+
+        val scaledSrc = if (srcW == rawW && srcH == rawH) rawSrc else Bitmap.createScaledBitmap(rawSrc, srcW, srcH, true)
+        val expanded = Bitmap.createBitmap(newW, newH, Bitmap.Config.ARGB_8888)
+        val c = android.graphics.Canvas(expanded)
+
+        // Base neutral warm-dark tone sampled from bottom/center edge so outpaint blends cleanly
+        val sampleY = (srcH - 4).coerceAtLeast(0)
+        val edgeColor = scaledSrc.getPixel(srcW / 2, sampleY)
+        c.drawColor(edgeColor)
+
+        // Soft mirrored edge continuation for bottom & side padding
+        val paintSoft = Paint(Paint.FILTER_BITMAP_FLAG)
+        if (padB > 0) {
+            val stripH = minOf(srcH / 3, maxOf(24, padB / 2))
+            val m = android.graphics.Matrix().apply {
+                setScale(1f, -padB.toFloat() / stripH)
+                postTranslate(padL.toFloat(), (padT + srcH + padB).toFloat())
+            }
+            val srcStrip = Bitmap.createBitmap(scaledSrc, 0, srcH - stripH, srcW, stripH)
+            c.drawBitmap(srcStrip, m, paintSoft)
+            srcStrip.recycle()
+        }
+        if (padT > 0) {
+            val stripH = minOf(srcH / 3, maxOf(24, padT / 2))
+            val m = android.graphics.Matrix().apply {
+                setScale(1f, -padT.toFloat() / stripH)
+                postTranslate(padL.toFloat(), padT.toFloat())
+            }
+            val srcStrip = Bitmap.createBitmap(scaledSrc, 0, 0, srcW, stripH)
+            c.drawBitmap(srcStrip, m, paintSoft)
+            srcStrip.recycle()
+        }
+        if (padL > 0 && padR > 0) {
+            val stripW = minOf(srcW / 4, 48)
+            val mL = android.graphics.Matrix().apply {
+                setScale(-padL.toFloat() / stripW, 1f)
+                postTranslate(padL.toFloat(), padT.toFloat())
+            }
+            val leftStrip = Bitmap.createBitmap(scaledSrc, 0, 0, stripW, srcH)
+            c.drawBitmap(leftStrip, mL, paintSoft)
+            leftStrip.recycle()
+
+            val mR = android.graphics.Matrix().apply {
+                setScale(-padR.toFloat() / stripW, 1f)
+                postTranslate((padL + srcW + padR).toFloat(), padT.toFloat())
+            }
+            val rightStrip = Bitmap.createBitmap(scaledSrc, srcW - stripW, 0, stripW, srcH)
+            c.drawBitmap(rightStrip, mR, paintSoft)
+            rightStrip.recycle()
+        }
+
+        // Subtle dark veil on padded regions to avoid mirrored artifacts while keeping lighting continuity
+        val veil = Paint().apply { color = Color.argb(95, 20, 16, 22) }
+        if (padB > 0) c.drawRect(0f, (padT + srcH).toFloat(), newW.toFloat(), newH.toFloat(), veil)
+        if (padT > 0) c.drawRect(0f, 0f, newW.toFloat(), padT.toFloat(), veil)
+        if (padL > 0) c.drawRect(0f, padT.toFloat(), padL.toFloat(), (padT + srcH).toFloat(), veil)
+        if (padR > 0) c.drawRect((padL + srcW).toFloat(), padT.toFloat(), newW.toFloat(), (padT + srcH).toFloat(), veil)
+
+        // Draw original photo crisply in place
+        c.drawBitmap(scaledSrc, padL.toFloat(), padT.toFloat(), null)
+        if (scaledSrc !== rawSrc) scaledSrc.recycle()
+
+        // Build ALPHA_8 mask covering all padded areas + ~4% overlap into original edge for seamless blend
+        val maskBmp = Bitmap.createBitmap(newW, newH, Bitmap.Config.ALPHA_8)
+        val mc = android.graphics.Canvas(maskBmp)
+        val mp = Paint().apply { color = Color.WHITE }
+        val overlap = maxOf(16, (minOf(srcW, srcH) * 0.04f).toInt())
+        if (padB > 0) mc.drawRect(0f, (padT + srcH - overlap).toFloat(), newW.toFloat(), newH.toFloat(), mp)
+        if (padT > 0) mc.drawRect(0f, 0f, newW.toFloat(), (padT + overlap).toFloat(), mp)
+        if (padL > 0) mc.drawRect(0f, 0f, (padL + overlap).toFloat(), newH.toFloat(), mp)
+        if (padR > 0) mc.drawRect((padL + srcW - overlap).toFloat(), 0f, newW.toFloat(), newH.toFloat(), mp)
+
+        val copyForStylize = expanded.copy(Bitmap.Config.ARGB_8888, false)
+        stylizeSource?.recycle()
+        stylizeSource = copyForStylize
+        canvas.setImageWithMask(expanded, maskBmp)
+        maskBmp.recycle()
+
+        // Auto-tune for seamless Outpainting
+        spinArea.setSelection(1) // Whole image so model sees face & upper body context
+        editStrength.setText("1.0")
+        findViewById<SeekBar>(R.id.seekFeather).progress = 24
+        if (editPrompt.text.toString().trim().isEmpty()) {
+            editPrompt.setText("full-length portrait, standing, natural body, bare legs, thighs, matching skin tone and lighting, photorealistic")
+        }
+        savePrefs()
+        refreshStylizePreview()
+        val label = when (option) {
+            0 -> "Bottom +60% (Full Body)"
+            1 -> "Bottom +35%"
+            else -> "All Sides +30%"
+        }
+        txtStatus.text = "Expanded ($label · ${newW}×${newH}) · Area: Whole image · Tap Inpaint"
+        appendLog("Outpaint expand applied: $label (${rawW}×${rawH} → ${newW}×${newH}), Area=Whole image, Denoise=1.0")
+        toast("Expanded $label! Adjust mask or tap Inpaint.")
         updateUi()
     }
 
@@ -2287,6 +2435,7 @@ class MainActivity : Activity() {
             "Video motion module: ${it.name}" + if (loadedWithMotion) " (loaded)" else " (tap Load while on the Video tab)"
         } ?: "Video motion module: none"
         btnTabInpaint.isEnabled = !busy
+        findViewById<Button>(R.id.btnExpand).isEnabled = !busy && canvas.image != null
         btnTabCreate.isEnabled = !busy
         if (mode == 1) canvas.previewHint = "Tap Source Image to choose a photo"
         if (mode == 2) canvas.previewHint = "Type a prompt and tap Create"

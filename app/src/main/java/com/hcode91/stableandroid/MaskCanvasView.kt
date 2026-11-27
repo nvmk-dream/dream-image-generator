@@ -134,6 +134,22 @@ class MaskCanvasView @JvmOverloads constructor(
         onMaskChanged?.invoke()
     }
 
+    /** Sets [bmp] together with a pre-built ALPHA_8 [customMask] (e.g. for Outpaint expand). */
+    fun setImageWithMask(bmp: Bitmap, customMask: Bitmap) {
+        if (restoring) finishRestore()?.recycle()
+        image = bmp
+        val newMask = Bitmap.createBitmap(bmp.width, bmp.height, Bitmap.Config.ALPHA_8)
+        Canvas(newMask).drawBitmap(customMask, 0f, 0f, null)
+        mask = newMask
+        maskCanvas = Canvas(newMask)
+        undoStack.clear()
+        result = null
+        showResult = false
+        userScale = 1f; panX = 0f; panY = 0f
+        updateMatrix()
+        onMaskChanged?.invoke()
+    }
+
     fun hasMask(): Boolean {
         val m = mask ?: return false
         val bounds = ImageOps.maskBounds(m)
