@@ -1043,7 +1043,7 @@
                         android:layout_height="38dp"
                         android:layout_marginTop="6dp"
                         android:background="@drawable/bg_mage_btn_secondary"
-                        android:text="⬇ Auto-Download: Turnip Adreno Driver v840 (16.6 MB)"
+                        android:text="⬇ Auto-Download: Mesa Turnip Adreno Driver v26 R8 (3.3 MB)"
                         android:textAllCaps="false"
                         android:textColor="#F2F2F7"
                         android:textSize="12sp" />

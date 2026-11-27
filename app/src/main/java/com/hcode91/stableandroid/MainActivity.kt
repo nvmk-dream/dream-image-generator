@@ -160,6 +160,7 @@ class MainActivity : Activity() {
     private var loadedModelName: String? = null
     private var busy = false
     @Volatile private var downloadingModel = false
+    @Volatile private var downloadToken = 0L
     private var lastSeed = -1L
     private val results = mutableListOf<Bitmap>()
     private val resultSeeds = mutableListOf<Long>()
@@ -2858,7 +2859,8 @@ class MainActivity : Activity() {
             .show()
     }
 
-    private fun updateDownloadProgressUi(label: String, done: Long, total: Long) {
+    private fun updateDownloadProgressUi(token: Long, label: String, done: Long, total: Long) {
+        if (token != downloadToken || !downloadingModel) return
         val pct = if (total > 0) ((done * 1000L) / total).toInt().coerceIn(0, 1000) else 0
         progress.isIndeterminate = total <= 0
         progressSettings.isIndeterminate = total <= 0
@@ -2876,8 +2878,19 @@ class MainActivity : Activity() {
         WorkService.update(this, msg, pct, 1000)
     }
 
+    private fun showDownloadErrorDialog(title: String, msg: String, onRetry: () -> Unit) {
+        if (isFinishing || isDestroyed) return
+        android.app.AlertDialog.Builder(this)
+            .setTitle(title)
+            .setMessage("$msg\n\nPartial progress is saved (.part), so Retry will resume from where it stopped.")
+            .setPositiveButton("Retry") { _, _ -> onRetry() }
+            .setNegativeButton("Close", null)
+            .show()
+    }
+
     private fun startSpecDownload(spec: ModelDownloader.Spec, useMirror: Boolean) {
         if (busy) return
+        val token = ++downloadToken
         downloadingModel = true
         btnCancel.text = "Cancel"
         setBusy(true, "Starting download: ${spec.title}…")
@@ -2886,15 +2899,16 @@ class MainActivity : Activity() {
 
         thread(name = "sd-download") {
             try {
-                val targetDir = if (spec.id == "turnip_v840") File(filesDir, "tmp_dl") else null
+                val targetDir = if (spec.id.startsWith("turnip_")) File(filesDir, "tmp_dl") else null
                 val clearOther = spec.id == "lcm_lora" || spec.id == "motion_v3"
                 val file = ModelDownloader.downloadSpec(this, spec, useMirror, targetDir, clearOther) { done, total ->
-                    ui.post { updateDownloadProgressUi(spec.title, done, total) }
+                    ui.post { updateDownloadProgressUi(token, spec.title, done, total) }
                 }
-                if (spec.id == "turnip_v840") {
+                if (spec.id.startsWith("turnip_")) {
                     val info = GpuDriver.install(this, Uri.fromFile(file))
                     file.delete()
                     ui.post {
+                        downloadToken++
                         downloadingModel = false
                         window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
                         prefs.edit().putBoolean("driverEnabled", true).apply()
@@ -2905,19 +2919,21 @@ class MainActivity : Activity() {
                     return@thread
                 }
                 ui.post {
+                    downloadToken++
                     downloadingModel = false
                     window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
                     when (spec.folder) {
                         "models" -> {
                             modelFile = file
                             savePrefs()
-                            setBusy(false, "Downloaded ${file.name}")
-                            appendLog("Download complete: ${file.name} (${ModelStore.gb(file.length())})")
-                            loadModel()
+                            setBusy(false, "Downloaded ${file.name} · Ready (Tap Load or Inpaint)")
+                            appendLog("Download complete: ${file.name} (${ModelStore.gb(file.length())}). Tap Load or Inpaint to run.")
+                            toast("Downloaded! Tap Load or Inpaint (or keep downloading).")
                         }
                         "loras" -> {
                             loraFile = file
-                            spinSampler.setSelection(samplers.indexOfFirst { it.label == "LCM" })
+                            val lcmIdx = samplers.indexOfFirst { it.label == "LCM" }
+                            if (lcmIdx >= 0) spinSampler.setSelection(lcmIdx)
                             spinScheduler.setSelection(0)
                             editSteps.setText("6")
                             editCfg.setText("1.0")
@@ -2936,12 +2952,19 @@ class MainActivity : Activity() {
                 }
             } catch (t: Throwable) {
                 ui.post {
+                    downloadToken++
                     downloadingModel = false
                     window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
                     val msg = t.message ?: "Download failed"
                     setBusy(false, msg)
-                    appendLog("Download stopped: $msg")
-                    toast(msg)
+                    appendLog("Download stopped (${spec.fileName}): $msg")
+                    if (t is InterruptedException) {
+                        toast(msg)
+                    } else {
+                        showDownloadErrorDialog("Download Failed: ${spec.title}", msg) {
+                            startSpecDownload(spec, useMirror)
+                        }
+                    }
                 }
             }
         }
@@ -2949,6 +2972,7 @@ class MainActivity : Activity() {
 
     private fun startDescribeBundleDownload(useMirror: Boolean) {
         if (busy) return
+        val token = ++downloadToken
         downloadingModel = true
         btnCancel.text = "Cancel"
         setBusy(true, "Starting Florence-2 download (4 files)…")
@@ -2958,9 +2982,10 @@ class MainActivity : Activity() {
         thread(name = "sd-download-describe") {
             try {
                 ModelDownloader.downloadDescribeBundle(this, useMirror) { idx, count, title, done, total ->
-                    ui.post { updateDownloadProgressUi("($idx/$count) $title", done, total) }
+                    ui.post { updateDownloadProgressUi(token, "($idx/$count) $title", done, total) }
                 }
                 ui.post {
+                    downloadToken++
                     downloadingModel = false
                     window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
                     setBusy(false, "Florence-2 Describe model ready")
@@ -2969,12 +2994,19 @@ class MainActivity : Activity() {
                 }
             } catch (t: Throwable) {
                 ui.post {
+                    downloadToken++
                     downloadingModel = false
                     window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
                     val msg = t.message ?: "Download failed"
                     setBusy(false, msg)
                     appendLog("Describe download stopped: $msg")
-                    toast(msg)
+                    if (t is InterruptedException) {
+                        toast(msg)
+                    } else {
+                        showDownloadErrorDialog("Describe Download Failed", msg) {
+                            startDescribeBundleDownload(useMirror)
+                        }
+                    }
                 }
             }
         }

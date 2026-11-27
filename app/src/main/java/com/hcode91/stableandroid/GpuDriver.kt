@@ -59,7 +59,12 @@ object GpuDriver {
             } ?: throw IllegalStateException("Can't open the chosen file")
             val meta = File(staging, "meta.json")
             if (!meta.exists()) throw IllegalStateException("No meta.json inside: this isn't an Adreno driver .zip")
-            val lib = JSONObject(meta.readText()).optString("libraryName", "")
+            val metaJson = JSONObject(meta.readText())
+            val minApi = metaJson.optInt("minApi", 0)
+            if (minApi > android.os.Build.VERSION.SDK_INT) {
+                throw IllegalStateException("Driver requires Android API $minApi (your phone is API ${android.os.Build.VERSION.SDK_INT})")
+            }
+            val lib = metaJson.optString("libraryName", "")
             if (lib.isEmpty() || !File(staging, lib).exists()) {
                 throw IllegalStateException("The driver library named in meta.json is missing from the .zip")
             }
