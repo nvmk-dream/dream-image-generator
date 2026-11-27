@@ -3,7 +3,22 @@
     android:id="@+id/root"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:background="#0B0B0E">
+    android:background="#09050C">
+
+    <!-- Ultra-Deluxe Floral Background Theme -->
+    <ImageView
+        android:id="@+id/imgFloralThemeBg"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:contentDescription="Floral theme background"
+        android:scaleType="centerCrop"
+        android:src="@drawable/img_floral_bg" />
+
+    <!-- Soft dark velvet scrim so floral petals stay rich while foreground stays razor sharp -->
+    <View
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:background="#6E07040B" />
 
     <!-- ==================== SCREEN 1: HOME SCREEN ==================== -->
     <LinearLayout
@@ -13,43 +28,67 @@
         android:orientation="vertical"
         android:visibility="visible">
 
-        <!-- Top Header + Settings Button + Mode Switcher -->
+        <!-- Top Header + App Logo + Settings Button + Mode Switcher -->
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
+            android:background="@drawable/bg_deluxe_header"
             android:orientation="vertical"
             android:paddingStart="12dp"
-            android:paddingTop="8dp"
+            android:paddingTop="10dp"
             android:paddingEnd="12dp"
-            android:paddingBottom="6dp">
+            android:paddingBottom="8dp">
 
             <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:gravity="center_vertical"
                 android:orientation="horizontal"
-                android:paddingBottom="6dp">
+                android:paddingBottom="8dp">
 
-                <TextView
+                <ImageView
+                    android:id="@+id/imgAppHeaderLogo"
+                    android:layout_width="34dp"
+                    android:layout_height="34dp"
+                    android:layout_marginEnd="9dp"
+                    android:contentDescription="@string/app_name"
+                    android:scaleType="centerCrop"
+                    android:src="@mipmap/ic_launcher_round" />
+
+                <LinearLayout
                     android:layout_width="0dp"
                     android:layout_height="wrap_content"
                     android:layout_weight="1"
-                    android:text="Apps / Inpaint"
-                    android:textColor="#F5F5F7"
-                    android:textSize="17sp"
-                    android:textStyle="bold" />
+                    android:orientation="vertical">
+
+                    <TextView
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:letterSpacing="0.02"
+                        android:text="@string/app_name"
+                        android:textColor="#FFF8FC"
+                        android:textSize="18sp"
+                        android:textStyle="bold" />
+
+                    <TextView
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="Floral Deluxe · Offline Studio"
+                        android:textColor="#E8A6C4"
+                        android:textSize="10sp" />
+                </LinearLayout>
 
                 <TextView
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:layout_marginEnd="8dp"
-                    android:background="@drawable/bg_mage_chip"
+                    android:background="@drawable/bg_mage_chip_active"
                     android:paddingStart="9dp"
                     android:paddingTop="4dp"
                     android:paddingEnd="9dp"
                     android:paddingBottom="4dp"
-                    android:text="Offline · No Filter"
-                    android:textColor="#FF8A65"
+                    android:text="No Filter"
+                    android:textColor="#FFF8FC"
                     android:textSize="11sp"
                     android:textStyle="bold" />
 
@@ -411,7 +450,7 @@
                             android:enabled="false"
                             android:text="⬇ Download PNG"
                             android:textAllCaps="false"
-                            android:textColor="#0B0B0E"
+                            android:textColor="#160912"
                             android:textSize="13sp"
                             android:textStyle="bold" />
                     </LinearLayout>
@@ -598,7 +637,7 @@
                 android:background="@drawable/bg_mage_btn_primary"
                 android:text="Inpaint"
                 android:textAllCaps="false"
-                android:textColor="#0B0B0E"
+                android:textColor="#160912"
                 android:textSize="15sp"
                 android:textStyle="bold" />
 
@@ -613,7 +652,7 @@
                 android:paddingEnd="14dp"
                 android:text="Cancel"
                 android:textAllCaps="false"
-                android:textColor="#FF8A65"
+                android:textColor="#F7A8C8"
                 android:textSize="13sp"
                 android:textStyle="bold"
                 android:visibility="gone" />
@@ -625,7 +664,7 @@
         android:id="@+id/screenSettings"
         android:layout_width="match_parent"
         android:layout_height="match_parent"
-        android:background="#0B0B0E"
+        android:background="@android:color/transparent"
         android:orientation="vertical"
         android:visibility="gone">
 
@@ -633,7 +672,7 @@
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:background="#141418"
+            android:background="@drawable/bg_deluxe_header"
             android:gravity="center_vertical"
             android:orientation="horizontal"
             android:paddingStart="12dp"
@@ -651,17 +690,25 @@
                 android:paddingEnd="12dp"
                 android:text="← Back"
                 android:textAllCaps="false"
-                android:textColor="#F5F5F7"
+                android:textColor="#FFF8FC"
                 android:textSize="13sp"
                 android:textStyle="bold" />
+
+            <ImageView
+                android:layout_width="28dp"
+                android:layout_height="28dp"
+                android:layout_marginStart="10dp"
+                android:contentDescription="@string/app_name"
+                android:scaleType="centerCrop"
+                android:src="@mipmap/ic_launcher_round" />
 
             <TextView
                 android:layout_width="0dp"
                 android:layout_height="wrap_content"
-                android:layout_marginStart="12dp"
+                android:layout_marginStart="8dp"
                 android:layout_weight="1"
-                android:text="Settings &amp; Models"
-                android:textColor="#F5F5F7"
+                android:text="Inpaint SD · Settings"
+                android:textColor="#FFF8FC"
                 android:textSize="17sp"
                 android:textStyle="bold" />
         </LinearLayout>
@@ -721,7 +768,7 @@
                             android:paddingEnd="10dp"
                             android:text="Cancel"
                             android:textAllCaps="false"
-                            android:textColor="#FF8A65"
+                            android:textColor="#F7A8C8"
                             android:textSize="11sp"
                             android:visibility="gone" />
                     </LinearLayout>
@@ -740,7 +787,7 @@
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
                         android:text="Models Auto-Download (Offline · No Filter)"
-                        android:textColor="#FF8A65"
+                        android:textColor="#F7A8C8"
                         android:textSize="15sp"
                         android:textStyle="bold" />
 
@@ -776,7 +823,7 @@
                         android:background="@drawable/bg_mage_btn_primary"
                         android:text="⬇ Auto-Download: Realistic Vision V6.0 Inpaint (1.99 GB)"
                         android:textAllCaps="false"
-                        android:textColor="#0B0B0E"
+                        android:textColor="#160912"
                         android:textSize="12sp"
                         android:textStyle="bold" />
 
@@ -840,7 +887,7 @@
                             android:background="@drawable/bg_mage_btn_secondary"
                             android:text="Load"
                             android:textAllCaps="false"
-                            android:textColor="#FF8A65"
+                            android:textColor="#F7A8C8"
                             android:textSize="12sp"
                             android:textStyle="bold" />
                     </LinearLayout>
@@ -868,7 +915,7 @@
                         android:background="@drawable/bg_mage_btn_secondary"
                         android:text="⬇ Auto-Download: LCM LoRA SD 1.5 (128 MB)"
                         android:textAllCaps="false"
-                        android:textColor="#FF8A65"
+                        android:textColor="#F7A8C8"
                         android:textSize="12sp"
                         android:textStyle="bold" />
 
@@ -1035,7 +1082,7 @@
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
                         android:text="Generation, Quality &amp; Hardware Settings"
-                        android:textColor="#FF8A65"
+                        android:textColor="#F7A8C8"
                         android:textSize="15sp"
                         android:textStyle="bold" />
 

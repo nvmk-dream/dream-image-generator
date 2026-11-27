@@ -12,8 +12,9 @@ android {
         applicationId = "com.nvmkdream.inpaint.stableandroid"
         minSdk = 29
         targetSdk = 36
-        versionCode = 1
-        versionName = "0.1.0"
+        val buildNumber = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 6
+        versionCode = buildNumber
+        versionName = "0.1.$buildNumber"
 
         ndk { abiFilters += listOf("arm64-v8a") }
 
@@ -37,6 +38,14 @@ android {
         }
     }
 
+    signingConfigs {
+        create("release") {
+            storeFile = file("release.keystore")
+            storePassword = System.getenv("KEYSTORE_PASS") ?: "InpaintSD2026!"
+            keyAlias = System.getenv("KEY_ALIAS") ?: "inpaint_release"
+            keyPassword = System.getenv("KEY_PASS") ?: "InpaintSD2026!"
+        }
+    }
     buildTypes {
         debug {
             isJniDebuggable = false
@@ -44,7 +53,7 @@ android {
         release {
             isMinifyEnabled = false
             // Signed with the debug key so the release APK installs directly.
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = signingConfigs.getByName("release")
         }
     }
 
