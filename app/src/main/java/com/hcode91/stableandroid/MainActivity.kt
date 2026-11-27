@@ -25,7 +25,12 @@ import android.widget.ProgressBar
 import android.widget.SeekBar
 import android.widget.Spinner
 import android.widget.TextView
+import android.graphics.Color
+import android.text.Editable
+import android.text.TextWatcher
+import android.widget.LinearLayout
 import android.widget.Toast
+import org.json.JSONArray
 import java.io.File
 import kotlin.concurrent.thread
 import kotlin.random.Random
@@ -159,6 +164,12 @@ class MainActivity : Activity() {
     private lateinit var editImages: EditText
     private lateinit var txtResult: TextView
     private lateinit var rowResults: View
+    private lateinit var emptySourceOverlay: View
+    private lateinit var btnChangeSource: Button
+    private lateinit var txtModeHint: TextView
+    private lateinit var rowPromptCategories: LinearLayout
+    private lateinit var rowPromptChips: LinearLayout
+    private var selectedChipCategory = "All"
     private val logBuffer = StringBuilder()
 
     private val poller = object : Runnable {
@@ -268,6 +279,11 @@ class MainActivity : Activity() {
         editImages = findViewById(R.id.editImages)
         txtResult = findViewById(R.id.txtResult)
         rowResults = findViewById(R.id.rowResults)
+        emptySourceOverlay = findViewById(R.id.emptySourceOverlay)
+        btnChangeSource = findViewById(R.id.btnChangeSource)
+        txtModeHint = findViewById(R.id.txtModeHint)
+        rowPromptCategories = findViewById(R.id.rowPromptCategories)
+        rowPromptChips = findViewById(R.id.rowPromptChips)
     }
 
     private fun applyInsets() {
@@ -302,7 +318,64 @@ class MainActivity : Activity() {
     }
 
     private fun setupListeners() {
-        findViewById<Button>(R.id.btnImage).setOnClickListener { if (!restoringBlocks()) pickImage(REQ_IMAGE) }
+        findViewById<Button>(R.id.btnImage).setOnClickListener { if (!restoringBlocks()) pickUnifiedImage() }
+        emptySourceOverlay.setOnClickListener { if (!restoringBlocks()) pickUnifiedImage() }
+        btnChangeSource.setOnClickListener { if (!restoringBlocks()) pickUnifiedImage() }
+        findViewById<View>(R.id.btnModelDropdown).setOnClickListener { if (!busy) showCheckpoints() }
+        findViewById<Button>(R.id.btnToggleNegative).setOnClickListener {
+            val row = findViewById<View>(R.id.rowNegative)
+            val show = row.visibility != View.VISIBLE
+            row.visibility = if (show) View.VISIBLE else View.GONE
+            findViewById<Button>(R.id.btnToggleNegative).text = if (show) "- Negative" else "+ Negative"
+        }
+        findViewById<Button>(R.id.btnToggleAdvanced).setOnClickListener {
+            val panel = findViewById<View>(R.id.panelAdvanced)
+            val show = panel.visibility != View.VISIBLE
+            panel.visibility = if (show) View.VISIBLE else View.GONE
+            findViewById<Button>(R.id.btnToggleAdvanced).text =
+                if (show) "Hide Advanced Engine Settings ▴" else "Advanced Engine, Sampling, LoRA & GPU Settings ▾"
+        }
+        findViewById<Button>(R.id.btnMageClear).setOnClickListener {
+            if (busy) return@setOnClickListener
+            if (mode == 0 && canvas.hasMask()) {
+                canvas.clearMask()
+                toast("Mask cleared")
+            } else if (currentResult() != null) {
+                clearResults()
+                clearCreateResults()
+                refreshStylizePreview()
+                updateUi()
+                toast("Result cleared")
+            } else if (editPrompt.text.isNotBlank()) {
+                editPrompt.setText("")
+                toast("Prompt cleared")
+            } else {
+                toast("Nothing to clear")
+            }
+        }
+        val denoiseButtons = listOf(
+            R.id.btnDenoiseSubtle to "0.45",
+            R.id.btnDenoiseBalanced to "0.65",
+            R.id.btnDenoiseStrong to "0.85",
+            R.id.btnDenoiseFull to "1.0"
+        )
+        for ((id, valStr) in denoiseButtons) {
+            findViewById<Button>(id).setOnClickListener {
+                editStrength.setText(valStr)
+                updateDenoiseButtons()
+            }
+        }
+        editStrength.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
+            override fun afterTextChanged(s: Editable?) { updateDenoiseButtons() }
+        })
+        editPrompt.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
+            override fun afterTextChanged(s: Editable?) { renderPromptChips() }
+        })
+        setupPromptChips()
         btnBrush.setOnClickListener {
             canvas.erasing = !canvas.erasing
             btnBrush.text = if (canvas.erasing) "Eraser" else "Brush"
@@ -373,6 +446,9 @@ class MainActivity : Activity() {
                 val copy = bmp.copy(Bitmap.Config.ARGB_8888, true)
                 switchMode(0)
                 clearResults()
+                clearCreateResults()
+                stylizeSource?.recycle()
+                stylizeSource = copy.copy(Bitmap.Config.ARGB_8888, false)
                 canvas.setImage(copy)
                 txtStatus.text = "Paint over the part you want to change."
                 updateUi()
@@ -383,6 +459,8 @@ class MainActivity : Activity() {
                 results.filter { r -> r !== keep }.forEach { r -> r.recycle() }
                 results.clear(); resultSeeds.clear()
                 canvas.setImage(keep)
+                stylizeSource?.recycle()
+                stylizeSource = keep.copy(Bitmap.Config.ARGB_8888, false)
                 updateUi()
                 toast("Result is now the input image")
             }
@@ -455,7 +533,7 @@ class MainActivity : Activity() {
         editSteps.setText(prefs.getString("steps", "20"))
         editCfg.setText(prefs.getString("cfg", "7"))
         editSeed.setText(prefs.getString("seed", "-1"))
-        editImages.setText(prefs.getString("images", "3"))
+        editImages.setText(prefs.getString("images", "1"))
         editClipSkip.setText(prefs.getString("clipSkip", "-1"))
         val cores = try { SdNative.physicalCores() } catch (t: Throwable) { 4 }
         editThreads.setText(prefs.getString("threads", cores.coerceIn(1, 4).toString()))
@@ -477,7 +555,7 @@ class MainActivity : Activity() {
             prefs.edit().putBoolean("gpuSafe", on).apply()
             toast("Close and reopen the app for this to take effect")
         }
-        spinStyle.setSelection(prefs.getInt("style", 1))
+        spinStyle.setSelection(prefs.getInt("style", 0))
         spinTxtSize.setSelection(prefs.getInt("txtSize", 0))
         chkBlend.isChecked = prefs.getBoolean("blend", true)
         findViewById<CheckBox>(R.id.chkColorMatch).isChecked = prefs.getBoolean("colorMatch", true)
@@ -627,18 +705,34 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun pickUnifiedImage() {
+        if (mode == 0) pickImage(REQ_IMAGE) else pickImage(REQ_STYLE_IMAGE)
+    }
+
+    private fun setUnifiedSourceBitmap(bmp: Bitmap, fromStylize: Boolean) {
+        if (canvas.restoring) {
+            canvas.finishRestore()?.recycle()
+            restoreOrigTemp?.recycle(); restoreOrigTemp = null
+        }
+        clearResults()
+        clearCreateResults()
+        val copyForStylize = bmp.copy(Bitmap.Config.ARGB_8888, false)
+        stylizeSource?.recycle()
+        stylizeSource = copyForStylize
+        canvas.setImage(bmp)
+        refreshStylizePreview()
+        txtStatus.text = if (mode == 1 || fromStylize && mode != 0)
+            "Photo ${bmp.width}×${bmp.height} ready. Enter prompt & tap Direct Edit."
+        else
+            "Photo ${bmp.width}×${bmp.height} ready. Paint mask over area to edit."
+        updateUi()
+    }
+
     private fun openStylizeImage(uri: Uri) {
         thread {
             try {
                 val bmp = ImageOps.load(contentResolver, uri)
-                ui.post {
-                    stylizeSource?.recycle()
-                    stylizeSource = bmp
-                    clearCreateResults()
-                    refreshStylizePreview()
-                    txtStatus.text = "Photo ${bmp.width}×${bmp.height}. Describe the change or pick a style, then tap Generate."
-                    updateUi()
-                }
+                ui.post { setUnifiedSourceBitmap(bmp, fromStylize = true) }
             } catch (t: Throwable) {
                 ui.post { toast("Couldn't open image: ${t.message}") }
             }
@@ -655,7 +749,7 @@ class MainActivity : Activity() {
     private fun refreshStylizePreview() {
         if (mode == 0) return
         val res = createResults.getOrNull(createIndex)
-        val src = if (mode == 1 || mode == 3) stylizeSource else null
+        val src = if (mode == 1 || mode == 3) (stylizeSource ?: canvas.image) else null
         canvas.preview = res ?: src
         canvas.previewOriginal = if (res != null) src else null
     }
@@ -664,17 +758,7 @@ class MainActivity : Activity() {
         thread {
             try {
                 val bmp = ImageOps.load(contentResolver, uri)
-                ui.post {
-                    // A new photo ends any restore in progress before its bitmaps are released.
-                    if (canvas.restoring) {
-                        canvas.finishRestore()?.recycle()
-                        restoreOrigTemp?.recycle(); restoreOrigTemp = null
-                    }
-                    clearResults()
-                    canvas.setImage(bmp)
-                    txtStatus.text = "Image ${bmp.width}×${bmp.height}. Paint over the area to change."
-                    updateUi()
-                }
+                ui.post { setUnifiedSourceBitmap(bmp, fromStylize = false) }
             } catch (t: Throwable) {
                 ui.post { toast("Couldn't open image: ${t.message}") }
             }
@@ -1241,7 +1325,8 @@ class MainActivity : Activity() {
         if (loadedModelName == null) { toast("Load a model first"); return }
         if (!skipSettingsCheck && warnOnSettingsMismatch { generate() }) return
         skipSettingsCheck = false
-        val image = canvas.image ?: run { toast("Open an image first"); return }
+        val image = canvas.image ?: run { toast("Tap Source Image to add a photo first"); return }
+        if (!canvas.hasMask()) { toast("Paint a mask on the image first, or switch to Direct Edit"); return }
         val mask = canvas.mask ?: return
         // If a result is showing, inpaint on top of the original again.
         canvas.showResult = false
@@ -1743,7 +1828,7 @@ class MainActivity : Activity() {
         } else {
             editPrompt.setText(prefs.getString(promptKey(1), ""))
             editNegative.setText(prefs.getString(negativeKey(1),
-                "photo, realistic, blurry, low quality, deformed, bad anatomy, extra fingers, watermark, text"))
+                "blurry, low quality, deformed, bad anatomy, extra fingers, watermark, text"))
         }
     }
 
@@ -1754,6 +1839,8 @@ class MainActivity : Activity() {
         mode = m
         loadPromptsFor(m)
         savePrefs()
+        updateDenoiseButtons()
+        renderPromptChips()
         applyMode()
     }
 
@@ -1777,8 +1864,18 @@ class MainActivity : Activity() {
         findViewById<View>(R.id.chkSharpen).visibility = if (create && mode != 3) View.VISIBLE else View.GONE
         findViewById<View>(R.id.rowVideo).visibility = if (mode == 3) View.VISIBLE else View.GONE
         findViewById<View>(R.id.rowQueue).visibility = inpaintVis
-        btnGenerate.text = when (mode) { 0 -> "Inpaint"; 1 -> "Generate"; 2 -> "Create"; else -> "Make video" }
-        findViewById<View>(R.id.btnTabVideo).alpha = if (mode == 3) 1f else 0.5f
+        btnGenerate.text = when (mode) { 0 -> "Inpaint"; 1 -> "Direct Edit"; 2 -> "Create"; else -> "Make video" }
+        txtModeHint.text = when (mode) {
+            0 -> "Mode A (Mask Inpaint): Paint over area to change, then pick or type prompt"
+            1 -> "Mode B (Direct Edit): Edits whole image from prompt without mask"
+            2 -> "Text to Image: Generate from prompt only"
+            else -> "Video: Animate Source Image with motion module"
+        }
+        findViewById<View>(R.id.rowDenoiseQuick).visibility = if (text) View.GONE else View.VISIBLE
+        styleModeTab(btnTabInpaint, mode == 0)
+        styleModeTab(btnTabCreate, mode == 1)
+        styleModeTab(btnTabText, mode == 2)
+        styleModeTab(findViewById<Button>(R.id.btnTabVideo), mode == 3)
         if (mode == 3) {
             if (!prefs.getBoolean("videoTuned", false)) {
                 // AnimateDiff needs normal (non-LCM) sampling; start small so the first try is quick.
@@ -1799,9 +1896,7 @@ class MainActivity : Activity() {
             1 -> "what the photo should become, e.g. a man with a beard in a red jacket, oil painting"
             else -> "describe the image, e.g. a lighthouse on a cliff at sunset, dramatic clouds"
         }
-        btnTabInpaint.alpha = if (mode == 0) 1f else 0.5f
-        btnTabCreate.alpha = if (mode == 1) 1f else 0.5f
-        btnTabText.alpha = if (mode == 2) 1f else 0.5f
+
         updateUi()
     }
 
@@ -1812,7 +1907,7 @@ class MainActivity : Activity() {
         if (!skipSettingsCheck && warnOnSettingsMismatch { create() }) return
         skipSettingsCheck = false
         val textMode = mode == 2
-        val source = if (textMode) null else (stylizeSource ?: run { toast("Tap Photo to choose a picture first"); return })
+        val source = if (textMode) null else (stylizeSource ?: canvas.image ?: run { toast("Tap Source Image to add a photo first"); return })
         val style = spinStyle.selectedItem as Style
         val userPrompt = editPrompt.text.toString().trim()
         if (userPrompt.isEmpty() && (textMode || style.tags.isEmpty())) {
@@ -2109,11 +2204,13 @@ class MainActivity : Activity() {
             modelFile != null -> "Ready: ${modelFile!!.name} (${ModelStore.gb(modelFile!!.length())}, not loaded)"
             else -> "No .safetensors chosen. Use an SD 1.5 inpainting checkpoint for best results."
         }
-        btnGenerate.isEnabled = !busy && loaded && when (mode) {
-            0 -> canvas.image != null
-            1, 3 -> stylizeSource != null
-            else -> true
-        }
+        val hasSrc = canvas.image != null || stylizeSource != null
+        emptySourceOverlay.visibility = if (mode != 2 && !hasSrc) View.VISIBLE else View.GONE
+        btnChangeSource.visibility = if (mode != 2 && hasSrc) View.VISIBLE else View.GONE
+        val ready = loaded && (mode == 2 || hasSrc)
+        btnGenerate.isEnabled = !busy
+        btnGenerate.alpha = if (!busy && ready) 1f else 0.55f
+        btnCancel.visibility = if (busy) View.VISIBLE else View.GONE
         btnTabText.isEnabled = !busy
         findViewById<View>(R.id.btnTabVideo).isEnabled = !busy
         findViewById<Button>(R.id.btnQueueAdd).isEnabled = !busy && canvas.image != null
@@ -2124,7 +2221,7 @@ class MainActivity : Activity() {
         } ?: "Video motion module: none"
         btnTabInpaint.isEnabled = !busy
         btnTabCreate.isEnabled = !busy
-        if (mode == 1) canvas.previewHint = "Tap Photo to choose a picture to transform"
+        if (mode == 1) canvas.previewHint = "Tap Source Image to choose a photo"
         if (mode == 2) canvas.previewHint = "Type a prompt and tap Create"
         btnCancel.isEnabled = busy && loaded
         btnLoadModel.isEnabled = !busy && modelFile != null
@@ -2304,6 +2401,217 @@ class MainActivity : Activity() {
     }
 
     private fun toast(s: String) = Toast.makeText(this, s, Toast.LENGTH_LONG).show()
+
+    // ---------------------------------------------------------------- Mage UI & quick prompt chips
+
+    private fun styleModeTab(btn: Button, active: Boolean) {
+        btn.setBackgroundResource(if (active) R.drawable.bg_mage_pill_active else R.drawable.bg_mage_pill_inactive)
+        btn.setTextColor(if (active) Color.parseColor("#0B0B0E") else Color.parseColor("#A4A4B0"))
+    }
+
+    private fun updateDenoiseButtons() {
+        val cur = editStrength.text.toString().trim().toFloatOrNull()
+        val pairs = listOf(
+            R.id.btnDenoiseSubtle to 0.45f,
+            R.id.btnDenoiseBalanced to 0.65f,
+            R.id.btnDenoiseStrong to 0.85f,
+            R.id.btnDenoiseFull to 1.0f
+        )
+        for ((id, target) in pairs) {
+            val b = findViewById<Button>(id)
+            val active = cur != null && kotlin.math.abs(cur - target) < 0.03f
+            b.setBackgroundResource(if (active) R.drawable.bg_mage_chip_active else R.drawable.bg_mage_chip)
+            b.setTextColor(if (active) Color.parseColor("#FF8A65") else Color.parseColor("#D0D0DC"))
+        }
+    }
+
+    private fun chipCategories(): LinkedHashMap<String, List<String>> = linkedMapOf(
+        "NSFW" to listOf(
+            "nude", "naked", "uncensored", "photorealistic skin",
+            "natural lighting", "anatomically detailed"
+        ),
+        "Breast & Nipples" to listOf(
+            "large breasts", "huge breasts", "medium breasts", "small breasts",
+            "perky breasts", "natural sagging breasts", "heavy breasts",
+            "puffy nipples", "erect nipples", "small nipples",
+            "large areola", "dark areola", "pink nipples", "inverted nipples"
+        ),
+        "Size + / Thighs" to listOf(
+            "thick thighs", "heavy thighs", "wide hips", "curvy figure",
+            "fuller body", "voluptuous", "plump", "big butt"
+        ),
+        "Size -" to listOf(
+            "slimmer waist", "smaller breasts", "petite body",
+            "slender thighs", "lean toned body", "flat stomach"
+        ),
+        "Man" to listOf(
+            "muscular man", "big cock", "thick shaft",
+            "erect penis", "veiny", "broad shoulders"
+        ),
+        "Add Hair" to listOf(
+            "natural pubic hair", "thick pubic hair", "trimmed pubic hair",
+            "hairy pussy", "natural body hair", "armpit hair", "chest hair"
+        )
+    )
+
+    private fun loadCustomChips(): MutableList<String> {
+        val raw = prefs.getString("custom_prompt_chips", "[]") ?: "[]"
+        val list = mutableListOf<String>()
+        try {
+            val arr = JSONArray(raw)
+            for (i in 0 until arr.length()) {
+                val s = arr.optString(i).trim()
+                if (s.isNotEmpty()) list += s
+            }
+        } catch (_: Throwable) { }
+        return list
+    }
+
+    private fun saveCustomChips(list: List<String>) {
+        val arr = JSONArray()
+        list.forEach { arr.put(it) }
+        prefs.edit().putString("custom_prompt_chips", arr.toString()).apply()
+    }
+
+    private fun setupPromptChips() {
+        renderCategoryTabs()
+        renderPromptChips()
+        updateDenoiseButtons()
+    }
+
+    private fun renderCategoryTabs() {
+        rowPromptCategories.removeAllViews()
+        val cats = listOf("All") + chipCategories().keys.toList() + listOf("Custom")
+        val d = resources.displayMetrics.density
+        for (cat in cats) {
+            val active = cat == selectedChipCategory
+            val btn = Button(this).apply {
+                text = cat
+                isAllCaps = false
+                textSize = 11f
+                setPadding((10 * d).toInt(), 0, (10 * d).toInt(), 0)
+                setBackgroundResource(if (active) R.drawable.bg_mage_pill_active else R.drawable.bg_mage_pill_inactive)
+                setTextColor(if (active) Color.parseColor("#0B0B0E") else Color.parseColor("#B0B0BC"))
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    (30 * d).toInt()
+                ).apply { marginEnd = (6 * d).toInt() }
+                setOnClickListener {
+                    selectedChipCategory = cat
+                    renderCategoryTabs()
+                    renderPromptChips()
+                }
+            }
+            rowPromptCategories.addView(btn)
+        }
+    }
+
+    private fun renderPromptChips() {
+        rowPromptChips.removeAllViews()
+        val d = resources.displayMetrics.density
+        val custom = loadCustomChips()
+        val groups = chipCategories()
+        val tags: List<String> = when (selectedChipCategory) {
+            "All" -> custom + groups.values.flatten()
+            "Custom" -> custom
+            else -> groups[selectedChipCategory].orEmpty()
+        }
+        val activeTokens = editPrompt.text.toString()
+            .split(",")
+            .map { it.trim().lowercase() }
+            .filter { it.isNotEmpty() }
+            .toSet()
+
+        val addBtn = Button(this).apply {
+            text = "+ Custom"
+            isAllCaps = false
+            textSize = 12f
+            setPadding((12 * d).toInt(), 0, (12 * d).toInt(), 0)
+            setBackgroundResource(R.drawable.bg_mage_chip_active)
+            setTextColor(Color.parseColor("#FF8A65"))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                (34 * d).toInt()
+            ).apply { marginEnd = (6 * d).toInt() }
+            setOnClickListener { askAddCustomChip() }
+        }
+        rowPromptChips.addView(addBtn)
+
+        val customSet = custom.map { it.lowercase() }.toSet()
+        for (tag in tags.distinct()) {
+            val isOn = activeTokens.contains(tag.lowercase())
+            val isCustom = customSet.contains(tag.lowercase())
+            val chip = Button(this).apply {
+                text = if (isOn) "✓ $tag" else "+ $tag"
+                isAllCaps = false
+                textSize = 12f
+                setPadding((12 * d).toInt(), 0, (12 * d).toInt(), 0)
+                setBackgroundResource(if (isOn) R.drawable.bg_mage_chip_active else R.drawable.bg_mage_chip)
+                setTextColor(if (isOn) Color.parseColor("#FF8A65") else Color.parseColor("#E2E2EC"))
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    (34 * d).toInt()
+                ).apply { marginEnd = (6 * d).toInt() }
+                setOnClickListener { togglePromptTag(tag) }
+                if (isCustom) {
+                    setOnLongClickListener {
+                        android.app.AlertDialog.Builder(this@MainActivity)
+                            .setTitle("Remove custom chip?")
+                            .setMessage("Delete "$tag" from custom chips?")
+                            .setPositiveButton("Delete") { _, _ ->
+                                val list = loadCustomChips().filterNot { it.equals(tag, ignoreCase = true) }
+                                saveCustomChips(list)
+                                renderPromptChips()
+                            }
+                            .setNegativeButton("Cancel", null)
+                            .show()
+                        true
+                    }
+                }
+            }
+            rowPromptChips.addView(chip)
+        }
+    }
+
+    private fun togglePromptTag(tag: String) {
+        val parts = editPrompt.text.toString()
+            .split(",")
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .toMutableList()
+        val idx = parts.indexOfFirst { it.equals(tag, ignoreCase = true) }
+        if (idx >= 0) {
+            parts.removeAt(idx)
+        } else {
+            parts.add(tag)
+        }
+        val updated = parts.joinToString(", ")
+        editPrompt.setText(updated)
+        editPrompt.setSelection(updated.length)
+    }
+
+    private fun askAddCustomChip() {
+        val input = EditText(this).apply {
+            hint = "Enter prompt tag, e.g. curvy, thick hair"
+            setSingleLine()
+        }
+        android.app.AlertDialog.Builder(this)
+            .setTitle("Add custom prompt chip")
+            .setView(input)
+            .setPositiveButton("Save") { _, _ ->
+                val tag = input.text.toString().trim()
+                if (tag.isEmpty()) return@setPositiveButton
+                val list = loadCustomChips()
+                if (list.none { it.equals(tag, ignoreCase = true) }) {
+                    list.add(0, tag)
+                    saveCustomChips(list)
+                }
+                renderPromptChips()
+                toast("Added "$tag" (long-press to remove)")
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
 
     companion object {
         private const val REQ_IMAGE = 1
