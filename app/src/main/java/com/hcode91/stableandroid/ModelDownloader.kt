@@ -134,6 +134,34 @@ object ModelDownloader {
         cancelled = true
     }
 
+    fun targetFile(ctx: Context, spec: Spec, targetDir: File? = null): File {
+        val dir = targetDir ?: ModelStore.dir(ctx, spec.folder)
+        return File(dir, spec.fileName)
+    }
+
+    fun partFile(ctx: Context, spec: Spec, targetDir: File? = null): File {
+        val dir = targetDir ?: ModelStore.dir(ctx, spec.folder)
+        return File(dir, "${spec.fileName}.part")
+    }
+
+    fun isDownloaded(ctx: Context, spec: Spec, targetDir: File? = null): Boolean {
+        val f = targetFile(ctx, spec, targetDir)
+        if (!f.exists()) return false
+        val minExpected = (spec.approxBytes * 85L) / 100L
+        if (f.length() < minExpected) return false
+        return !spec.isSafetensors || ModelStore.checkFile(f) == null
+    }
+
+    fun partBytes(ctx: Context, spec: Spec, targetDir: File? = null): Long {
+        val p = partFile(ctx, spec, targetDir)
+        return if (p.exists()) p.length() else 0L
+    }
+
+    fun describeDownloadedCount(ctx: Context): Int {
+        val dir = File(ctx.filesDir, "describe")
+        return describeFiles.count { isDownloaded(ctx, it, dir) }
+    }
+
     fun downloadSpec(
         ctx: Context,
         spec: Spec,
@@ -146,7 +174,7 @@ object ModelDownloader {
         val dir = targetDir ?: ModelStore.dir(ctx, spec.folder)
         dir.mkdirs()
         val dest = File(dir, spec.fileName)
-        if (dest.exists() && dest.length() > 1_000_000L && (!spec.isSafetensors || ModelStore.checkFile(dest) == null)) {
+        if (isDownloaded(ctx, spec, dir)) {
             onProgress(dest.length(), dest.length())
             return dest
         }
@@ -161,11 +189,14 @@ object ModelDownloader {
         }
         val urlStr = spec.directUrl ?: ((if (useMirror) "https://hf-mirror.com/" else "https://huggingface.co/") + spec.repoPath)
 
+        // Immediately notify UI & notification before blocking on DNS/TLS/redirects
+        onProgress(initialExisting, spec.approxBytes)
+
         var lastErr: Throwable? = null
         for (attempt in 1..3) {
             if (cancelled) throw InterruptedException("Download cancelled (progress saved)")
             try {
-                downloadAttempt(urlStr, part, dest, spec, clearOtherInDir, dir, onProgress)
+                downloadAttempt(urlStr, part, dest, spec, clearOtherInDir, dir, forceClose = attempt > 1, onProgress = onProgress)
                 return dest
             } catch (e: InterruptedException) {
                 throw e
@@ -187,10 +218,11 @@ object ModelDownloader {
         spec: Spec,
         clearOtherInDir: Boolean,
         dir: File,
+        forceClose: Boolean,
         onProgress: (downloaded: Long, total: Long) -> Unit,
     ) {
         var existing = if (part.exists()) part.length() else 0L
-        val conn = openWithRedirects(urlStr, existing)
+        val conn = openWithRedirects(urlStr, existing, forceClose)
         try {
             val code = conn.responseCode
             val append: Boolean
@@ -237,6 +269,7 @@ object ModelDownloader {
         val dir = File(ctx.filesDir, "describe").apply { mkdirs() }
         describeFiles.forEachIndexed { idx, spec ->
             if (cancelled) throw InterruptedException("Download cancelled")
+            onProgress(idx + 1, describeFiles.size, spec.title, partBytes(ctx, spec, dir), spec.approxBytes)
             downloadSpec(ctx, spec, useMirror, targetDir = dir, clearOtherInDir = false) { d, t ->
                 onProgress(idx + 1, describeFiles.size, spec.title, d, t)
             }
@@ -252,7 +285,7 @@ object ModelDownloader {
         dir: File,
         onProgress: (downloaded: Long, total: Long) -> Unit,
     ): File {
-        val conn = openWithRedirects(urlStr, 0L)
+        val conn = openWithRedirects(urlStr, 0L, forceClose = true)
         try {
             val code = conn.responseCode
             if (code != HttpURLConnection.HTTP_OK) throw IllegalStateException("Server returned HTTP $code")
@@ -318,15 +351,16 @@ object ModelDownloader {
         onProgress(downloaded, total)
     }
 
-    private fun openWithRedirects(initialUrl: String, rangeOffset: Long): HttpURLConnection {
+    private fun openWithRedirects(initialUrl: String, rangeOffset: Long, forceClose: Boolean = false): HttpURLConnection {
         var current = initialUrl
         for (hop in 0 until 8) {
             val url = URL(current)
             val c = (url.openConnection() as HttpURLConnection).apply {
                 instanceFollowRedirects = false
-                connectTimeout = 25_000
-                readTimeout = 45_000
+                connectTimeout = 15_000
+                readTimeout = 20_000
                 setRequestProperty("User-Agent", "InpaintSD-Android/1.0")
+                if (forceClose) setRequestProperty("Connection", "close")
                 if (rangeOffset > 0L) setRequestProperty("Range", "bytes=$rangeOffset-")
             }
             val code = c.responseCode

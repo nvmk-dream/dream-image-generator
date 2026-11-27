@@ -61,13 +61,13 @@ jobs:
       - name: Stage Release APK
         run: |
           mkdir -p release-apk
-          cp app/build/outputs/apk/release/*.apk release-apk/inpaint-stableandroid-release.apk
+          cp app/build/outputs/apk/release/*.apk "release-apk/inpaint-sd-v0.1.${{ github.run_number }}.apk"
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
           name: inpaint-stableandroid-apk
-          path: release-apk/inpaint-stableandroid-release.apk
+          path: release-apk/*.apk
 
       - name: Publish GitHub Release
         if: github.event_name != 'pull_request'
@@ -77,6 +77,6 @@ jobs:
           name: Inpaint SD v0.1.0-r${{ github.run_number }}
           body: |
             On-device offline Stable Diffusion 1.5 + Inpainting APK (com.nvmkdream.inpaint.stableandroid).
-          files: release-apk/inpaint-stableandroid-release.apk
+          files: release-apk/*.apk
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

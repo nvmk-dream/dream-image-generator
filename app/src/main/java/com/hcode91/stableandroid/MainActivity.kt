@@ -508,9 +508,9 @@ class MainActivity : Activity() {
             if (s >= 0) editSeed.setText(s.toString())
         }
         findViewById<Button>(R.id.btnChooseModel).setOnClickListener { pickModel() }
-        findViewById<Button>(R.id.btnDlRv6).setOnClickListener { if (!busy) confirmDownloadSpec(ModelDownloader.checkpoints[0]) }
-        findViewById<Button>(R.id.btnDlRv51).setOnClickListener { if (!busy) confirmDownloadSpec(ModelDownloader.checkpoints[1]) }
-        findViewById<Button>(R.id.btnDlDelib).setOnClickListener { if (!busy) confirmDownloadSpec(ModelDownloader.checkpoints[2]) }
+        findViewById<Button>(R.id.btnDlRv6).setOnClickListener { if (!busy) onCheckpointDownloadOrSelect(ModelDownloader.checkpoints[0]) }
+        findViewById<Button>(R.id.btnDlRv51).setOnClickListener { if (!busy) onCheckpointDownloadOrSelect(ModelDownloader.checkpoints[1]) }
+        findViewById<Button>(R.id.btnDlDelib).setOnClickListener { if (!busy) onCheckpointDownloadOrSelect(ModelDownloader.checkpoints[2]) }
         findViewById<Button>(R.id.btnDlLora).setOnClickListener { if (!busy) confirmDownloadSpec(ModelDownloader.lcmLora) }
         findViewById<Button>(R.id.btnDlMotion).setOnClickListener { if (!busy) confirmDownloadSpec(ModelDownloader.motionModule) }
         findViewById<Button>(R.id.btnDlDescribe).setOnClickListener { if (!busy) confirmDownloadDescribe() }
@@ -2223,7 +2223,7 @@ class MainActivity : Activity() {
             progressSettings.isIndeterminate = false
             progressSettings.progress = 0
             pollNative()
-        } else {
+        } else if (!downloadingModel) {
             ui.removeCallbacks(poller)
             ui.post(poller)
         }
@@ -2233,7 +2233,7 @@ class MainActivity : Activity() {
     private fun pollNative() {
         val log = try { SdNative.drainLog() } catch (t: Throwable) { "" }
         if (log.isNotEmpty()) appendLog(log.trimEnd())
-        if (!busy) return
+        if (!busy || downloadingModel) return
         val p = SdNative.progress()
         val step = p[0]; val total = p[1]; val img = p[2]
         val stage = SdNative.stage()
@@ -2303,6 +2303,7 @@ class MainActivity : Activity() {
             R.id.btnDlLora, R.id.btnDlMotion, R.id.btnDlDescribe, R.id.btnDlTurnip
         )
         for (id in dlBtns) findViewById<Button>(id).isEnabled = !busy
+        refreshDownloadButtonBadges()
         updateOutputPreview()
         btnLoadModel.isEnabled = !busy && modelFile != null
         findViewById<Button>(R.id.btnRestore).apply {
@@ -2311,10 +2312,11 @@ class MainActivity : Activity() {
             text = if (canvas.restoring) "Done restoring" else "Restore original (paint it back)"
         }
         findViewById<TextView>(R.id.txtDescribe).text = Describer.missing(this).let { m ->
+            val have = 4 - m.size
             when (m.size) {
-                0 -> "Describe model: ready (Florence-2)"
-                4 -> "Describe model: not installed (needs 4 Florence-2 .onnx files)"
-                else -> "Describe model: still needs ${m.joinToString()}"
+                0 -> "✓ Describe model: 4/4 ONNX files downloaded & ready"
+                4 -> "Describe model: 0/4 downloaded (needs 4 Florence-2 .onnx files)"
+                else -> "Describe model: $have/4 downloaded (needs ${m.joinToString()})"
             }
         }
         findViewById<Button>(R.id.btnDescribe).text = if (mode == 2) "Describe an image" else "Describe image"
@@ -2805,6 +2807,97 @@ class MainActivity : Activity() {
 
     // ---------------------------------------------------------------- In-app Model Auto-Downloader (All Models)
 
+    private fun onCheckpointDownloadOrSelect(spec: ModelDownloader.Spec) {
+        if (busy) return
+        if (ModelDownloader.isDownloaded(this, spec)) {
+            val f = ModelDownloader.targetFile(this, spec)
+            modelFile = f
+            savePrefs()
+            updateUi()
+            android.app.AlertDialog.Builder(this)
+                .setTitle("✓ Already Downloaded")
+                .setMessage("${spec.title} is already saved inside the app (${ModelStore.gb(f.length())}).\n\nLoad it into memory now?")
+                .setPositiveButton("Load Model") { _, _ -> loadModel() }
+                .setNegativeButton("Keep Selected", null)
+                .show()
+        } else {
+            confirmDownloadSpec(spec)
+        }
+    }
+
+    private fun refreshDownloadButtonBadges() {
+        fun styleCheckpointBtn(id: Int, spec: ModelDownloader.Spec, shortName: String, sizeLabel: String, primaryDefault: Boolean) {
+            val btn = findViewById<Button>(id)
+            val downloaded = ModelDownloader.isDownloaded(this, spec)
+            val part = ModelDownloader.partBytes(this, spec)
+            val isSelected = modelFile?.name == spec.fileName
+            btn.text = when {
+                downloaded && isSelected && loadedModelName == spec.fileName -> "✓ Loaded: $shortName ($sizeLabel)"
+                downloaded && isSelected -> "✓ Downloaded · Selected: $shortName (Tap to Load)"
+                downloaded -> "✓ Downloaded: $shortName ($sizeLabel · Tap to Select)"
+                part > 1024 * 1024 -> "⏯ Resume: $shortName (${ModelStore.gb(part)} saved)"
+                else -> "⬇ Auto-Download: $shortName ($sizeLabel)"
+            }
+            btn.setBackgroundResource(
+                when {
+                    downloaded -> R.drawable.bg_mage_chip_active
+                    primaryDefault -> R.drawable.bg_mage_btn_primary
+                    else -> R.drawable.bg_mage_btn_secondary
+                }
+            )
+            btn.setTextColor(if (!downloaded && primaryDefault) 0xFF160912.toInt() else 0xFFFFF8FC.toInt())
+        }
+
+        styleCheckpointBtn(R.id.btnDlRv6, ModelDownloader.checkpoints[0], "Realistic Vision V6.0 Inpaint", "1.99 GB", true)
+        styleCheckpointBtn(R.id.btnDlRv51, ModelDownloader.checkpoints[1], "Realistic Vision V5.1 Inpaint", "1.99 GB", false)
+        styleCheckpointBtn(R.id.btnDlDelib, ModelDownloader.checkpoints[2], "Deliberate v6 Inpaint", "1.99 GB", false)
+
+        findViewById<Button>(R.id.btnDlLora).apply {
+            val spec = ModelDownloader.lcmLora
+            val downloaded = ModelDownloader.isDownloaded(this@MainActivity, spec)
+            val part = ModelDownloader.partBytes(this@MainActivity, spec)
+            text = when {
+                downloaded -> "✓ Downloaded: LCM LoRA SD 1.5 (128 MB · Ready)"
+                part > 512 * 1024 -> "⏯ Resume: LCM LoRA (${part / (1024 * 1024)} MB / 128 MB)"
+                else -> "⬇ Auto-Download: LCM LoRA SD 1.5 (128 MB)"
+            }
+            setBackgroundResource(if (downloaded) R.drawable.bg_mage_chip_active else R.drawable.bg_mage_btn_secondary)
+        }
+
+        findViewById<Button>(R.id.btnDlMotion).apply {
+            val spec = ModelDownloader.motionModule
+            val downloaded = ModelDownloader.isDownloaded(this@MainActivity, spec)
+            val part = ModelDownloader.partBytes(this@MainActivity, spec)
+            text = when {
+                downloaded -> "✓ Downloaded: AnimateDiff v3 Motion (1.56 GB · Ready)"
+                part > 1024 * 1024 -> "⏯ Resume: AnimateDiff v3 (${ModelStore.gb(part)} saved)"
+                else -> "⬇ Auto-Download: AnimateDiff v3 Motion Module (1.56 GB)"
+            }
+            setBackgroundResource(if (downloaded) R.drawable.bg_mage_chip_active else R.drawable.bg_mage_btn_secondary)
+        }
+
+        findViewById<Button>(R.id.btnDlDescribe).apply {
+            val have = ModelDownloader.describeDownloadedCount(this@MainActivity)
+            val dir = File(filesDir, "describe")
+            val partial = ModelDownloader.describeFiles.any { ModelDownloader.partBytes(this@MainActivity, it, dir) > 256 * 1024 }
+            text = when {
+                have == ModelDownloader.describeFiles.size -> "✓ Downloaded: Florence-2 Describe (4/4 files · Ready)"
+                have > 0 || partial -> "⏯ Resume: Florence-2 Describe ($have/4 files saved · 262 MB)"
+                else -> "⬇ Auto-Download: Florence-2 Describe Bundle (4 files · 262 MB)"
+            }
+            setBackgroundResource(if (have == ModelDownloader.describeFiles.size) R.drawable.bg_mage_chip_active else R.drawable.bg_mage_btn_secondary)
+        }
+
+        findViewById<Button>(R.id.btnDlTurnip).apply {
+            val installed = GpuDriver.installed(this@MainActivity)
+            text = if (installed != null)
+                "✓ Installed: ${installed.name} (Tap to Reinstall)"
+            else
+                "⬇ Auto-Download: Mesa Turnip Adreno Driver v26 R8 (3.3 MB)"
+            setBackgroundResource(if (installed != null) R.drawable.bg_mage_chip_active else R.drawable.bg_mage_btn_secondary)
+        }
+    }
+
     private fun showDownloadModelDialog() {
         if (busy) return
         val specs = ModelDownloader.checkpoints
@@ -2872,7 +2965,7 @@ class MainActivity : Activity() {
             "${ModelStore.gb(done)} / ${ModelStore.gb(total)}"
         else
             "${done / (1024 * 1024)} MB / ${maxOf(1L, total / (1024 * 1024))} MB"
-        val msg = "$label: $sizeText"
+        val msg = if (done <= 0L) "Connecting: $label…" else "$label: $sizeText"
         txtStatus.text = msg
         txtSettingsStatus.text = msg
         WorkService.update(this, msg, pct, 1000)
