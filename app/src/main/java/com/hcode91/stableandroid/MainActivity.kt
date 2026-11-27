@@ -155,6 +155,7 @@ class MainActivity : Activity() {
     private lateinit var editLoraStrength: EditText
     private var loadedModelName: String? = null
     private var busy = false
+    @Volatile private var downloadingModel = false
     private var lastSeed = -1L
     private val results = mutableListOf<Bitmap>()
     private val resultSeeds = mutableListOf<Long>()
@@ -402,6 +403,11 @@ class MainActivity : Activity() {
         }
         btnGenerate.setOnClickListener { generate() }
         btnCancel.setOnClickListener {
+            if (downloadingModel) {
+                ModelDownloader.cancel()
+                txtStatus.text = "Cancelling download… (progress saved)"
+                return@setOnClickListener
+            }
             // In a queue, the first tap lets the current photo finish and then stops.
             if (queueRunning && !queueStop) {
                 queueStop = true
@@ -470,6 +476,7 @@ class MainActivity : Activity() {
             if (s >= 0) editSeed.setText(s.toString())
         }
         findViewById<Button>(R.id.btnChooseModel).setOnClickListener { pickModel() }
+        findViewById<Button>(R.id.btnDownloadModel).setOnClickListener { if (!busy) showDownloadModelDialog() }
         btnLoadModel.setOnClickListener { loadModel() }
         findViewById<Button>(R.id.btnRestore).setOnClickListener { toggleRestore() }
         findViewById<Button>(R.id.btnCheckpoints).setOnClickListener { if (!busy) showCheckpoints() }
@@ -1322,7 +1329,10 @@ class MainActivity : Activity() {
         if (mode == 3) { createVideo(); return }
         if (mode != 0) { create(); return }
         if (busy) return
-        if (loadedModelName == null) { toast("Load a model first"); return }
+        if (loadedModelName == null) {
+            if (modelFile != null) loadModel() else showDownloadModelDialog()
+            return
+        }
         if (!skipSettingsCheck && warnOnSettingsMismatch { generate() }) return
         skipSettingsCheck = false
         val image = canvas.image ?: run { toast("Tap Source Image to add a photo first"); return }
@@ -1412,7 +1422,10 @@ class MainActivity : Activity() {
 
     private fun createVideo() {
         if (busy) return
-        if (loadedModelName == null) { toast("Load a model first"); return }
+        if (loadedModelName == null) {
+            if (modelFile != null) loadModel() else showDownloadModelDialog()
+            return
+        }
         if (motionFile() == null) { toast("Add a motion module first: Model → Choose motion module"); return }
         if (!loadedWithMotion) { toast("Tap Load (Model section) while on the Video tab to load the motion module"); return }
         val source = stylizeSource ?: run { toast("Tap Photo to choose a picture first"); return }
@@ -1719,7 +1732,10 @@ class MainActivity : Activity() {
     private fun runQueue() {
         if (busy || restoringBlocks()) return
         if (queue.isEmpty()) { toast("The queue is empty. Paint a mask and tap Add to queue."); return }
-        if (loadedModelName == null) { toast("Load a model first"); return }
+        if (loadedModelName == null) {
+            if (modelFile != null) loadModel() else showDownloadModelDialog()
+            return
+        }
         if (!skipSettingsCheck && warnOnSettingsMismatch { runQueue() }) return
         skipSettingsCheck = false
         val items = queue.toList()
@@ -1903,7 +1919,10 @@ class MainActivity : Activity() {
     /** Stylize tab: redraw the whole photo in the chosen style (img2img, no mask). */
     private fun create() {
         if (busy) return
-        if (loadedModelName == null) { toast("Load a model first"); return }
+        if (loadedModelName == null) {
+            if (modelFile != null) loadModel() else showDownloadModelDialog()
+            return
+        }
         if (!skipSettingsCheck && warnOnSettingsMismatch { create() }) return
         skipSettingsCheck = false
         val textMode = mode == 2
@@ -2223,7 +2242,8 @@ class MainActivity : Activity() {
         btnTabCreate.isEnabled = !busy
         if (mode == 1) canvas.previewHint = "Tap Source Image to choose a photo"
         if (mode == 2) canvas.previewHint = "Type a prompt and tap Create"
-        btnCancel.isEnabled = busy && loaded
+        btnCancel.isEnabled = busy && (loaded || downloadingModel)
+        findViewById<Button>(R.id.btnDownloadModel).isEnabled = !busy
         btnLoadModel.isEnabled = !busy && modelFile != null
         findViewById<Button>(R.id.btnRestore).apply {
             visibility = if (mode == 0 || mode == 1) View.VISIBLE else View.GONE
@@ -2611,6 +2631,95 @@ class MainActivity : Activity() {
             }
             .setNegativeButton("Cancel", null)
             .show()
+    }
+
+    // ---------------------------------------------------------------- In-app Model Downloader
+
+    private fun showDownloadModelDialog() {
+        if (busy) return
+        val specs = ModelDownloader.catalog
+        val labels = specs.map { "${it.title}\n${it.subtitle}" }.toTypedArray()
+        var chosen = 0
+        val chkMirror = CheckBox(this).apply {
+            text = "Use hf-mirror.com (try if Hugging Face is slow)"
+            setTextColor(Color.parseColor("#DDDDDD"))
+            setPadding(40, 12, 24, 8)
+        }
+        android.app.AlertDialog.Builder(this)
+            .setTitle("Download SD 1.5 Inpaint Model (Offline · No Filter)")
+            .setSingleChoiceItems(labels, 0) { _, which -> chosen = which }
+            .setView(chkMirror)
+            .setPositiveButton("Next") { _, _ ->
+                confirmModelDownloadPermission(specs[chosen], chkMirror.isChecked)
+            }
+            .setNeutralButton("Pick file") { _, _ -> pickModel() }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun confirmModelDownloadPermission(spec: ModelDownloader.Spec, useMirror: Boolean) {
+        val part = File(ModelStore.dir(this, "models"), "${spec.fileName}.part")
+        val resumeNote = if (part.exists() && part.length() > 1024 * 1024) {
+            "\n• Resuming from ${ModelStore.gb(part.length())}"
+        } else ""
+        android.app.AlertDialog.Builder(this)
+            .setTitle("Download Permission")
+            .setMessage(
+                "Allow downloading ${spec.title} (~1.99 GB) over your Internet connection?\n\n" +
+                "• Saved inside app storage (runs 100% offline afterwards)" +
+                "\n• Free space needed: ~2.2 GB" +
+                resumeNote
+            )
+            .setPositiveButton("OK · Auto Download") { _, _ ->
+                startModelDownload(spec, useMirror)
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun startModelDownload(spec: ModelDownloader.Spec, useMirror: Boolean) {
+        if (busy) return
+        downloadingModel = true
+        btnCancel.text = "Cancel"
+        setBusy(true, "Starting download: ${spec.title}…")
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        appendLog("Downloading ${spec.fileName} (${if (useMirror) "hf-mirror" else "huggingface.co"})…")
+
+        thread(name = "sd-download") {
+            try {
+                val file = ModelDownloader.download(this, spec, useMirror) { done, total ->
+                    ui.post {
+                        val pct = if (total > 0) ((done * 1000L) / total).toInt().coerceIn(0, 1000) else 0
+                        progress.isIndeterminate = total <= 0
+                        if (total > 0) {
+                            progress.max = 1000
+                            progress.progress = pct
+                        }
+                        val msg = "Downloading ${spec.title}: ${ModelStore.gb(done)} / ${ModelStore.gb(total)}"
+                        txtStatus.text = msg
+                        WorkService.update(this, msg, pct, 1000)
+                    }
+                }
+                ui.post {
+                    downloadingModel = false
+                    modelFile = file
+                    savePrefs()
+                    window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                    setBusy(false, "Downloaded ${file.name}")
+                    appendLog("Download complete: ${file.name} (${ModelStore.gb(file.length())})")
+                    loadModel()
+                }
+            } catch (t: Throwable) {
+                ui.post {
+                    downloadingModel = false
+                    window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                    val msg = t.message ?: "Download failed"
+                    setBusy(false, msg)
+                    appendLog("Download stopped: $msg")
+                    toast(msg)
+                }
+            }
+        }
     }
 
     companion object {
