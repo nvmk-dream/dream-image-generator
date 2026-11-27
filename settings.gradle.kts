@@ -12,5 +12,5 @@ dependencyResolutionManagement {
         mavenCentral()
     }
 }
-rootProject.name = "StableAndroid"
+rootProject.name = "Inpaint SD"
 include(":app")

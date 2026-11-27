@@ -9,7 +9,7 @@ android {
     ndkVersion = "28.2.13676358"
 
     defaultConfig {
-        applicationId = "com.hcode91.stableandroid"
+        applicationId = "com.nvmkdream.inpaint.stableandroid"
         minSdk = 29
         targetSdk = 36
         versionCode = 1
