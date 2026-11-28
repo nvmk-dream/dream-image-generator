@@ -502,6 +502,7 @@ class MainActivity : Activity() {
             setSelection(prefs.getInt("frames", 0).coerceIn(0, frameChoices.size - 1))
         }
         findViewById<Button>(R.id.btnStylePhoto).setOnClickListener { pickImage(REQ_STYLE_IMAGE) }
+        findViewById<Button>(R.id.btnCreateExpand).setOnClickListener { if (!busy && !restoringBlocks()) showExpandDialog() }
         btnSave.setOnClickListener { saveResult() }
         btnUseResult.setOnClickListener {
             if (restoringBlocks()) return@setOnClickListener
@@ -816,16 +817,94 @@ class MainActivity : Activity() {
         updateUi()
     }
 
+    private val explicitBodySizeRegex = Regex(
+        """\b(slim|slimmer|lean|skinny|petite|thin|slender|toned|athletic|muscular|chubby|heavy|heavy-set|heavyset|thick|curvy|voluptuous|plump|bbw|plus[\s-]?size|fuller|stout|overweight|fat|obese|stocky|hour[\s-]?glass|pear[\s-]?shaped|wide\s+hips|big\s+hips|thick\s+thighs|heavy\s+thighs|slender\s+thighs|thin\s+legs|thick\s+legs|fat\s+thighs|narrow\s+waist|tiny\s+waist|thick\s+waist|big\s+belly|flat\s+stomach|pot\s+belly)\b""",
+        RegexOption.IGNORE_CASE
+    )
+
+    /**
+     * Rule requested by user:
+     * - If the user explicitly wrote body size keywords in the prompt, follow the prompt as-is.
+     * - If the prompt has NO explicit size keywords and a source photo exists, lock body build
+     *   to match the source photo's actual torso & limb proportions instead of drifting lean.
+     */
+    private fun applyBodySizeLogic(rawPrompt: String, hasSource: Boolean): String {
+        val clean = rawPrompt.trim()
+        if (!hasSource || clean.isEmpty()) return clean
+        if (explicitBodySizeRegex.containsMatchIn(clean)) return clean
+        return "$clean, same body build as source photo, matching torso and limb thickness, consistent natural body proportions"
+    }
+
+    private fun stripPoseWords(prompt: String, stripStanding: Boolean, stripSitting: Boolean): String {
+        var s = prompt
+        if (stripStanding) {
+            s = s.replace(Regex("""\bstanding(\s+pose)?\b""", RegexOption.IGNORE_CASE), "")
+        }
+        if (stripSitting) {
+            s = s.replace(Regex("""\b(sitting|seated)(\s+pose)?\b""", RegexOption.IGNORE_CASE), "")
+        }
+        return s.replace(Regex(""",\s*,"""), ",")
+            .replace(Regex("""^\s*,\s*|\s*,\s*$"""), "")
+            .replace(Regex("""\s{2,}"""), " ")
+            .trim()
+    }
+
+    private fun updatePromptForExpand(option: Int, currentPrompt: String): String {
+        val cur = currentPrompt.trim()
+        return when (option) {
+            0 -> {
+                // Full Body 100% Head-to-Foot (Standing)
+                val base = stripPoseWords(cur, stripStanding = false, stripSitting = true)
+                if (base.isEmpty()) {
+                    "head to foot full body portrait, standing pose, legs, knees, ankles, bare feet visible, matching skin tone and lighting, photorealistic"
+                } else base
+            }
+            1 -> {
+                // Sitting Pose
+                val base = stripPoseWords(cur, stripStanding = true, stripSitting = false)
+                when {
+                    base.isEmpty() ->
+                        "full body portrait, sitting pose, bent knees, thighs, calves, bare feet visible, relaxed posture, matching skin tone and lighting, photorealistic"
+                    !Regex("""\b(sit|sitting|seated)\b""", RegexOption.IGNORE_CASE).containsMatchIn(base) ->
+                        "sitting pose, bent knees, thighs and legs visible, $base"
+                    else -> base
+                }
+            }
+            2 -> {
+                // Pose Change (Lying / Sleeping / Legs Spread)
+                val base = stripPoseWords(cur, stripStanding = true, stripSitting = true)
+                when {
+                    base.isEmpty() ->
+                        "full body portrait, lying on bed, sleeping pose, legs spread wide, bare feet visible, matching skin tone and lighting, photorealistic"
+                    !Regex("""\b(lying|sleep|sleeping|reclining|spread)\b""", RegexOption.IGNORE_CASE).containsMatchIn(base) ->
+                        "lying pose, sleeping, legs spread, full body, $base"
+                    else -> base
+                }
+            }
+            3 -> {
+                // Bottom +60% Neutral (never force standing!)
+                if (cur.isEmpty()) {
+                    "full body portrait, matching body pose and proportions, legs, matching skin tone and lighting, photorealistic"
+                } else cur
+            }
+            else -> {
+                if (cur.isEmpty()) "natural framing, matching skin tone and lighting, photorealistic" else cur
+            }
+        }
+    }
+
     private fun showExpandDialog() {
-        if (canvas.image == null) { toast("Upload a Source Image first"); return }
+        if ((canvas.image ?: stylizeSource) == null) { toast("Upload a Source Image first"); return }
         val options = arrayOf(
-            "Expand Bottom +60% (Half → Full Body · Default)",
-            "Expand Bottom +35% (Waist / Thighs)",
-            "Expand All Sides +30% (Zoom Out)",
+            "Full Body 100% · Head-to-Foot (+110% ↓, +20% sides)",
+            "Sitting Pose · Full Body (+65% ↓, +35% sides)",
+            "Pose Change · Lying / Sleeping / Legs Spread (Wide)",
+            "Expand Bottom +60% (Neutral · Keeps Sitting/Heavy)",
+            "Zoom Out All Sides +30%",
         )
         var chosen = 0
         android.app.AlertDialog.Builder(this)
-            .setTitle("Expand Canvas (Outpaint)")
+            .setTitle("Expand Canvas / Pose (Outpaint)")
             .setSingleChoiceItems(options, 0) { _, which -> chosen = which }
             .setPositiveButton("Expand Now") { _, _ -> expandCanvas(chosen) }
             .setNegativeButton("Cancel", null)
@@ -833,7 +912,7 @@ class MainActivity : Activity() {
     }
 
     private fun expandCanvas(option: Int) {
-        val rawSrc = canvas.image ?: return
+        val rawSrc = canvas.image ?: stylizeSource ?: return
         if (canvas.restoring) {
             canvas.finishRestore()?.recycle()
             restoreOrigTemp?.recycle(); restoreOrigTemp = null
@@ -841,19 +920,43 @@ class MainActivity : Activity() {
         clearResults()
         clearCreateResults()
 
-        // Cap working dimensions safely so expanded canvas stays <= 1280px on long side
         val rawW = rawSrc.width
         val rawH = rawSrc.height
-        val targetPadL = if (option == 2) (rawW * 0.30f).toInt().coerceAtLeast(32) else 0
-        val targetPadR = targetPadL
-        val targetPadT = if (option == 2) (rawH * 0.30f).toInt().coerceAtLeast(32) else 0
-        val targetPadB = when (option) {
-            0 -> (rawH * 0.60f).toInt().coerceAtLeast(64)
-            1 -> (rawH * 0.35f).toInt().coerceAtLeast(48)
-            else -> targetPadT
+        val targetPadT = when (option) {
+            0, 1 -> (rawH * 0.05f).toInt().coerceAtLeast(12)
+            2 -> (rawH * 0.35f).toInt().coerceAtLeast(48)
+            4 -> (rawH * 0.30f).toInt().coerceAtLeast(32)
+            else -> 0
         }
-        val estW = rawW + targetPadL + targetPadR
+        val targetPadB = when (option) {
+            0 -> (rawH * 1.10f).toInt().coerceAtLeast(96)
+            1 -> (rawH * 0.65f).toInt().coerceAtLeast(72)
+            2 -> (rawH * 0.85f).toInt().coerceAtLeast(84)
+            3 -> (rawH * 0.60f).toInt().coerceAtLeast(64)
+            else -> (rawH * 0.30f).toInt().coerceAtLeast(32)
+        }
         val estH = rawH + targetPadT + targetPadB
+        val minPadSide = when (option) {
+            0 -> (rawW * 0.20f).toInt().coerceAtLeast(24)
+            1 -> (rawW * 0.35f).toInt().coerceAtLeast(40)
+            2 -> (rawW * 0.55f).toInt().coerceAtLeast(56)
+            3 -> (rawW * 0.15f).toInt().coerceAtLeast(20)
+            else -> (rawW * 0.30f).toInt().coerceAtLeast(32)
+        }
+        // Guarantee enough horizontal canvas width so Sitting/Spread/Heavy bodies aren't squeezed into vertical skinny legs
+        val minRatioWH = when (option) {
+            0 -> 0.52f
+            1 -> 0.72f
+            2 -> 0.92f
+            3 -> 0.55f
+            else -> 0f
+        }
+        val minWidthNeeded = (estH * minRatioWH).toInt()
+        val extraSide = maxOf(0, (minWidthNeeded - (rawW + 2 * minPadSide)) / 2)
+        val targetPadL = minPadSide + extraSide
+        val targetPadR = targetPadL
+
+        val estW = rawW + targetPadL + targetPadR
         val maxSide = 1280f
         val down = if (maxOf(estW, estH) > maxSide) maxSide / maxOf(estW, estH) else 1f
         val srcW = maxOf(64, (rawW * down).toInt())
@@ -869,58 +972,16 @@ class MainActivity : Activity() {
         val expanded = Bitmap.createBitmap(newW, newH, Bitmap.Config.ARGB_8888)
         val c = android.graphics.Canvas(expanded)
 
-        // Base neutral warm-dark tone sampled from bottom/center edge so outpaint blends cleanly
-        val sampleY = (srcH - 4).coerceAtLeast(0)
-        val edgeColor = scaledSrc.getPixel(srcW / 2, sampleY)
-        c.drawColor(edgeColor)
+        // Smooth ambient lighting backdrop without sharp vertical garment/hip mirroring
+        // (sharp mirrored vertical lines previously tricked SD into drawing upright standing legs)
+        val tinyAmbient = Bitmap.createScaledBitmap(scaledSrc, 12, 12, true)
+        val ambientPaint = Paint(Paint.FILTER_BITMAP_FLAG)
+        c.drawBitmap(tinyAmbient, null, android.graphics.Rect(0, 0, newW, newH), ambientPaint)
+        tinyAmbient.recycle()
 
-        // Soft mirrored edge continuation for bottom & side padding
-        val paintSoft = Paint(Paint.FILTER_BITMAP_FLAG)
-        if (padB > 0) {
-            val stripH = minOf(srcH / 3, maxOf(24, padB / 2))
-            val m = android.graphics.Matrix().apply {
-                setScale(1f, -padB.toFloat() / stripH)
-                postTranslate(padL.toFloat(), (padT + srcH + padB).toFloat())
-            }
-            val srcStrip = Bitmap.createBitmap(scaledSrc, 0, srcH - stripH, srcW, stripH)
-            c.drawBitmap(srcStrip, m, paintSoft)
-            srcStrip.recycle()
-        }
-        if (padT > 0) {
-            val stripH = minOf(srcH / 3, maxOf(24, padT / 2))
-            val m = android.graphics.Matrix().apply {
-                setScale(1f, -padT.toFloat() / stripH)
-                postTranslate(padL.toFloat(), padT.toFloat())
-            }
-            val srcStrip = Bitmap.createBitmap(scaledSrc, 0, 0, srcW, stripH)
-            c.drawBitmap(srcStrip, m, paintSoft)
-            srcStrip.recycle()
-        }
-        if (padL > 0 && padR > 0) {
-            val stripW = minOf(srcW / 4, 48)
-            val mL = android.graphics.Matrix().apply {
-                setScale(-padL.toFloat() / stripW, 1f)
-                postTranslate(padL.toFloat(), padT.toFloat())
-            }
-            val leftStrip = Bitmap.createBitmap(scaledSrc, 0, 0, stripW, srcH)
-            c.drawBitmap(leftStrip, mL, paintSoft)
-            leftStrip.recycle()
-
-            val mR = android.graphics.Matrix().apply {
-                setScale(-padR.toFloat() / stripW, 1f)
-                postTranslate((padL + srcW + padR).toFloat(), padT.toFloat())
-            }
-            val rightStrip = Bitmap.createBitmap(scaledSrc, srcW - stripW, 0, stripW, srcH)
-            c.drawBitmap(rightStrip, mR, paintSoft)
-            rightStrip.recycle()
-        }
-
-        // Subtle dark veil on padded regions to avoid mirrored artifacts while keeping lighting continuity
-        val veil = Paint().apply { color = Color.argb(95, 20, 16, 22) }
-        if (padB > 0) c.drawRect(0f, (padT + srcH).toFloat(), newW.toFloat(), newH.toFloat(), veil)
-        if (padT > 0) c.drawRect(0f, 0f, newW.toFloat(), padT.toFloat(), veil)
-        if (padL > 0) c.drawRect(0f, padT.toFloat(), padL.toFloat(), (padT + srcH).toFloat(), veil)
-        if (padR > 0) c.drawRect((padL + srcW).toFloat(), padT.toFloat(), newW.toFloat(), (padT + srcH).toFloat(), veil)
+        // Gentle atmospheric veil on padded canvas margins for clean blending
+        val veil = Paint().apply { color = Color.argb(65, 18, 16, 22) }
+        c.drawRect(0f, 0f, newW.toFloat(), newH.toFloat(), veil)
 
         // Draw original photo crisply in place
         c.drawBitmap(scaledSrc, padL.toFloat(), padT.toFloat(), null)
@@ -943,23 +1004,52 @@ class MainActivity : Activity() {
         maskBmp.recycle()
 
         // Auto-tune for seamless Outpainting
-        spinArea.setSelection(1) // Whole image so model sees face & upper body context
-        editStrength.setText("1.0")
-        findViewById<SeekBar>(R.id.seekFeather).progress = 24
-        if (editPrompt.text.toString().trim().isEmpty()) {
-            editPrompt.setText("full-length portrait, standing, natural body, bare legs, thighs, matching skin tone and lighting, photorealistic")
+        spinArea.setSelection(1) // Whole image so model sees full body proportions & face
+        editStrength.setText(if (option == 2 && mode == 1) "0.82" else "1.0")
+        updateDenoiseButtons()
+        findViewById<SeekBar>(R.id.seekFeather).progress = 26
+        val updatedPrompt = updatePromptForExpand(option, editPrompt.text.toString())
+        if (updatedPrompt != editPrompt.text.toString().trim()) {
+            editPrompt.setText(updatedPrompt)
+            renderPromptChips()
         }
         savePrefs()
         refreshStylizePreview()
         val label = when (option) {
-            0 -> "Bottom +60% (Full Body)"
-            1 -> "Bottom +35%"
+            0 -> "Head-to-Foot 100%"
+            1 -> "Sitting Full Body"
+            2 -> "Wide Pose Change"
+            3 -> "Bottom +60% Neutral"
             else -> "All Sides +30%"
         }
-        txtStatus.text = "Expanded ($label · ${newW}×${newH}) · Area: Whole image · Tap Inpaint"
-        appendLog("Outpaint expand applied: $label (${rawW}×${rawH} → ${newW}×${newH}), Area=Whole image, Denoise=1.0")
-        toast("Expanded $label! Adjust mask or tap Inpaint.")
+        txtStatus.text = if (mode == 1) {
+            "Expanded ($label · ${newW}×${newH}) · Tap Direct Edit"
+        } else {
+            "Expanded ($label · ${newW}×${newH}) · Area: Whole image · Tap Inpaint"
+        }
+        appendLog("Outpaint expand applied: $label (${rawW}×${rawH} → ${newW}×${newH}), Area=Whole image")
+        toast("Expanded $label!")
         updateUi()
+
+        if (option == 2 && mode == 0) {
+            android.app.AlertDialog.Builder(this)
+                .setTitle("Switch to Direct Edit for Pose Change?")
+                .setMessage(
+                    "In Mask Inpaint, the unmasked upper body stays upright in place.
+
+" +
+                    "To change a half-body portrait into Lying / Sleeping / Legs Spread, switch to Direct Edit (Denoise 0.82) so the whole body can re-pose on the wide canvas."
+                )
+                .setPositiveButton("Switch to Direct Edit (0.82)") { _, _ ->
+                    switchMode(1)
+                    editStrength.setText("0.82")
+                    updateDenoiseButtons()
+                    savePrefs()
+                    txtStatus.text = "Wide Pose canvas ready in Direct Edit (Denoise 0.82) · Tap Direct Edit"
+                }
+                .setNegativeButton("Keep Mask Inpaint", null)
+                .show()
+        }
     }
 
     private fun openStylizeImage(uri: Uri) {
@@ -1490,7 +1580,7 @@ class MainActivity : Activity() {
         var seed = editSeed.text.toString().toLongOrNull() ?: -1L
         if (seed < 0) seed = Random.nextLong(0, Int.MAX_VALUE.toLong())
         return InpaintParams(
-            prompt = editPrompt.text.toString(),
+            prompt = applyBodySizeLogic(editPrompt.text.toString(), canvas.image != null),
             negative = editNegative.text.toString(),
             steps = (editSteps.text.toString().toIntOrNull() ?: 20).coerceIn(1, 150),
             cfg = editCfg.text.toString().toFloatOrNull() ?: 7f,
@@ -2135,6 +2225,7 @@ class MainActivity : Activity() {
         findViewById<View>(R.id.cellStrength).visibility = if (text) View.GONE else View.VISIBLE
         findViewById<View>(R.id.cellTxtSize).visibility = if (text) View.VISIBLE else View.GONE
         findViewById<View>(R.id.btnStylePhoto).visibility = if (text) View.GONE else View.VISIBLE
+        findViewById<View>(R.id.btnCreateExpand).visibility = if (mode == 1) View.VISIBLE else View.GONE
         chkBlend.visibility = inpaintVis
         findViewById<View>(R.id.rowFeather).visibility = inpaintVis
         findViewById<View>(R.id.chkColorMatch).visibility = inpaintVis
@@ -2191,10 +2282,11 @@ class MainActivity : Activity() {
         val textMode = mode == 2
         val source = if (textMode) null else (stylizeSource ?: canvas.image ?: run { toast("Tap Source Image to add a photo first"); return })
         val style = spinStyle.selectedItem as Style
-        val userPrompt = editPrompt.text.toString().trim()
-        if (userPrompt.isEmpty() && (textMode || style.tags.isEmpty())) {
+        val rawUserPrompt = editPrompt.text.toString().trim()
+        if (rawUserPrompt.isEmpty() && (textMode || style.tags.isEmpty())) {
             toast(if (textMode) "Describe the image first" else "Pick a style or describe the result"); return
         }
+        val userPrompt = applyBodySizeLogic(rawUserPrompt, !textMode && source != null)
         val (txtW, txtH) = txtDims[(spinTxtSize.selectedItem as Choice).value]
         val sharpen = findViewById<CheckBox>(R.id.chkSharpen).isChecked
         val prompt = listOf(style.tags, userPrompt).filter { it.isNotEmpty() }.joinToString(", ")
@@ -2522,7 +2614,8 @@ class MainActivity : Activity() {
             "Video motion module: ${it.name}" + if (loadedWithMotion) " (loaded)" else " (tap Load while on the Video tab)"
         } ?: "Video motion module: none"
         btnTabInpaint.isEnabled = !busy
-        findViewById<Button>(R.id.btnExpand).isEnabled = !busy && canvas.image != null
+        findViewById<Button>(R.id.btnExpand).isEnabled = !busy && hasSrc
+        findViewById<Button>(R.id.btnCreateExpand).isEnabled = !busy && hasSrc
         btnTabCreate.isEnabled = !busy
         if (mode == 1) canvas.previewHint = "Tap Source Image to choose a photo"
         if (mode == 2) canvas.previewHint = "Type a prompt and tap Create"
@@ -2744,6 +2837,12 @@ class MainActivity : Activity() {
         "NSFW" to listOf(
             "nude", "naked", "uncensored", "photorealistic skin",
             "natural lighting", "anatomically detailed"
+        ),
+        "Pose & Full Body" to listOf(
+            "head to foot", "full body portrait", "standing pose",
+            "sitting pose", "sitting legs apart", "bent knees",
+            "lying on bed", "sleeping pose", "legs spread wide",
+            "open legs", "kneeling pose", "bare feet"
         ),
         "Breast & Nipples" to listOf(
             "large breasts", "huge breasts", "medium breasts", "small breasts",

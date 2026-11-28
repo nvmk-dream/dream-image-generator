@@ -1372,10 +1372,28 @@
                         </LinearLayout>
 
                         <Button
+                            android:id="@+id/btnCreateExpand"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginEnd="4dp"
+                            android:minWidth="0dp"
+                            android:paddingLeft="10dp"
+                            android:paddingRight="10dp"
+                            android:text="Expand / Pose"
+                            android:textAllCaps="false"
+                            android:textColor="#F7A8C8"
+                            android:textSize="12sp" />
+
+                        <Button
                             android:id="@+id/btnStylePhoto"
                             android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
-                            android:text="Photo" />
+                            android:minWidth="0dp"
+                            android:paddingLeft="10dp"
+                            android:paddingRight="10dp"
+                            android:text="Photo"
+                            android:textAllCaps="false"
+                            android:textSize="12sp" />
                     </LinearLayout>
 
                     <LinearLayout
