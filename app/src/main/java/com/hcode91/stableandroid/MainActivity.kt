@@ -431,8 +431,23 @@ class MainActivity : Activity() {
         editPrompt.addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
-            override fun afterTextChanged(s: Editable?) { renderPromptChips() }
+            override fun afterTextChanged(s: Editable?) {
+                renderPromptChips()
+                updateTokenViewer()
+            }
         })
+        editNegative.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
+            override fun afterTextChanged(s: Editable?) { updateTokenViewer() }
+        })
+        findViewById<Button>(R.id.btnTokenViewer).setOnClickListener {
+            val box = findViewById<View>(R.id.layoutTokenViewer)
+            val open = box.visibility != View.VISIBLE
+            box.visibility = if (open) View.VISIBLE else View.GONE
+            findViewById<Button>(R.id.btnTokenViewer).text = if (open) "Tokens ▴" else "Tokens ▾"
+            if (open) updateTokenViewer()
+        }
         setupPromptChips()
         btnBrush.setOnClickListener {
             canvas.erasing = !canvas.erasing
@@ -818,7 +833,7 @@ class MainActivity : Activity() {
     }
 
     private val explicitBodySizeRegex = Regex(
-        """\b(slim|slimmer|lean|skinny|petite|thin|slender|toned|athletic|muscular|chubby|heavy|heavy-set|heavyset|thick|curvy|voluptuous|plump|bbw|plus[\s-]?size|fuller|stout|overweight|fat|obese|stocky|hour[\s-]?glass|pear[\s-]?shaped|wide\s+hips|big\s+hips|thick\s+thighs|heavy\s+thighs|slender\s+thighs|thin\s+legs|thick\s+legs|fat\s+thighs|narrow\s+waist|tiny\s+waist|thick\s+waist|big\s+belly|flat\s+stomach|pot\s+belly)\b""",
+        """\b(slim|slimmer|lean|skinny|petite|thin|slender|toned|athletic|muscular|average|average\s+body|chubby|heavy|heavy-set|heavyset|thick|curvy|voluptuous|plump|bbw|plus[\s-]?size|full[\s-]?figured|fuller|stout|overweight|fat|obese|stocky|hour[\s-]?glass|pear[\s-]?shaped|wide\s+hips|big\s+hips|thick\s+thighs|heavy\s+thighs|slender\s+thighs|thin\s+legs|thick\s+legs|fat\s+thighs|narrow\s+waist|tiny\s+waist|thick\s+waist|big\s+belly|flat\s+belly|flat\s+stomach|muffin\s+top|lower\s+belly|pot\s+belly)\b""",
         RegexOption.IGNORE_CASE
     )
 
@@ -1035,9 +1050,7 @@ class MainActivity : Activity() {
             android.app.AlertDialog.Builder(this)
                 .setTitle("Switch to Direct Edit for Pose Change?")
                 .setMessage(
-                    "In Mask Inpaint, the unmasked upper body stays upright in place.
-
-" +
+                    "In Mask Inpaint, the unmasked upper body stays upright in place.\n\n" +
                     "To change a half-body portrait into Lying / Sleeping / Legs Spread, switch to Direct Edit (Denoise 0.82) so the whole body can re-pose on the wide canvas."
                 )
                 .setPositiveButton("Switch to Direct Edit (0.82)") { _, _ ->
@@ -2833,38 +2846,86 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun chipCategories(): LinkedHashMap<String, List<String>> = linkedMapOf(
+    private data class PromptChip(val label: String, val tag: String)
+
+    private fun chipCategories(): LinkedHashMap<String, List<PromptChip>> = linkedMapOf(
+        "உடல்வாகு" to listOf(
+            PromptChip("பூசினாற்போல", "plump"),
+            PromptChip("குள்ளமான / சிறிய உடல்வாகு", "petite"),
+            PromptChip("இறுக்கமான மெலிந்த உடல்வாகு", "lean"),
+            PromptChip("தசைப்பிடிப்பான உடல்வாகு", "muscular"),
+            PromptChip("சராசரி உடல்வாகு", "average body"),
+            PromptChip("வளைவு நெளிவான உடல்வாகு", "curvy"),
+            PromptChip("கொழுகொழுப்பான உடல்வாகு", "chubby"),
+            PromptChip("சதைப்பற்றான உடல்வாகு", "heavy-set"),
+            PromptChip("பெரிய / பருமனான உடல்வாகு", "plus-size"),
+            PromptChip("எடுப்பான உடல்வாகு", "full-figured")
+        ),
+        "வயிறு & தொடை" to listOf(
+            PromptChip("தட்டையான வயிறு", "flat belly"),
+            PromptChip("இடுப்பு மடிப்பு", "muffin top"),
+            PromptChip("அடிவயிற்றுத் தொப்பை", "lower belly"),
+            PromptChip("பருமனான தொடை", "thick thighs"),
+            PromptChip("கனமான தொடை", "heavy thighs"),
+            PromptChip("அகன்ற இடுப்பு", "wide hips"),
+            PromptChip("பெரிய பின்பகுதி", "big butt"),
+            PromptChip("மெலிந்த இடுப்பு", "slimmer waist"),
+            PromptChip("மெலிந்த தொடை", "slender thighs")
+        ),
+        "நிலை & முழு உடல்" to listOf(
+            PromptChip("தலை முதல் கால் வரை", "head to foot"),
+            PromptChip("முழு உடல்", "full body portrait"),
+            PromptChip("நிற்கும் நிலை", "standing pose"),
+            PromptChip("உட்கார்ந்த நிலை", "sitting pose"),
+            PromptChip("கால் விரித்து உட்கார்ந்து", "sitting legs apart"),
+            PromptChip("மடக்கிய முழங்கால்", "bent knees"),
+            PromptChip("படுக்கையில் படுத்து", "lying on bed"),
+            PromptChip("தூங்கும் நிலை", "sleeping pose"),
+            PromptChip("கால் விரித்த நிலை", "legs spread wide"),
+            PromptChip("திறந்த கால்கள்", "open legs"),
+            PromptChip("மண்டியிட்ட நிலை", "kneeling pose"),
+            PromptChip("வெறும் பாதம்", "bare feet")
+        ),
+        "மார்பகம்" to listOf(
+            PromptChip("பெரிய மார்பகம்", "large breasts"),
+            PromptChip("மிகப் பெரிய மார்பகம்", "huge breasts"),
+            PromptChip("நடுத்தர மார்பகம்", "medium breasts"),
+            PromptChip("சிறிய மார்பகம்", "small breasts"),
+            PromptChip("உறுதியான மார்பகம்", "perky breasts"),
+            PromptChip("இயற்கை தொங்கும் மார்பகம்", "natural sagging breasts"),
+            PromptChip("கனமான மார்பகம்", "heavy breasts"),
+            PromptChip("உப்பிய காம்பு", "puffy nipples"),
+            PromptChip("விறைத்த காம்பு", "erect nipples"),
+            PromptChip("சிறிய காம்பு", "small nipples"),
+            PromptChip("பெரிய கருவளையம்", "large areola"),
+            PromptChip("கருமையான கருவளையம்", "dark areola"),
+            PromptChip("இளஞ்சிவப்பு காம்பு", "pink nipples"),
+            PromptChip("உள்ளடங்கிய காம்பு", "inverted nipples")
+        ),
         "NSFW" to listOf(
-            "nude", "naked", "uncensored", "photorealistic skin",
-            "natural lighting", "anatomically detailed"
+            PromptChip("உடை இல்லாமல்", "nude"),
+            PromptChip("நிர்வாணம்", "naked"),
+            PromptChip("தணிக்கை இல்லை", "uncensored"),
+            PromptChip("இயற்கை தோல்", "photorealistic skin"),
+            PromptChip("இயற்கை வெளிச்சம்", "natural lighting"),
+            PromptChip("துல்லிய உடல் அமைப்பு", "anatomically detailed")
         ),
-        "Pose & Full Body" to listOf(
-            "head to foot", "full body portrait", "standing pose",
-            "sitting pose", "sitting legs apart", "bent knees",
-            "lying on bed", "sleeping pose", "legs spread wide",
-            "open legs", "kneeling pose", "bare feet"
+        "ஆண்" to listOf(
+            PromptChip("தசைப்பிடிப்பான ஆண்", "muscular man"),
+            PromptChip("பெரிய ஆணுறுப்பு", "big cock"),
+            PromptChip("தடித்த தண்டு", "thick shaft"),
+            PromptChip("விறைத்த நிலை", "erect penis"),
+            PromptChip("நரம்பு தெரியும்", "veiny"),
+            PromptChip("அகன்ற தோள்பட்டை", "broad shoulders")
         ),
-        "Breast & Nipples" to listOf(
-            "large breasts", "huge breasts", "medium breasts", "small breasts",
-            "perky breasts", "natural sagging breasts", "heavy breasts",
-            "puffy nipples", "erect nipples", "small nipples",
-            "large areola", "dark areola", "pink nipples", "inverted nipples"
-        ),
-        "Size + / Thighs" to listOf(
-            "thick thighs", "heavy thighs", "wide hips", "curvy figure",
-            "fuller body", "voluptuous", "plump", "big butt"
-        ),
-        "Size -" to listOf(
-            "slimmer waist", "smaller breasts", "petite body",
-            "slender thighs", "lean toned body", "flat stomach"
-        ),
-        "Man" to listOf(
-            "muscular man", "big cock", "thick shaft",
-            "erect penis", "veiny", "broad shoulders"
-        ),
-        "Add Hair" to listOf(
-            "natural pubic hair", "thick pubic hair", "trimmed pubic hair",
-            "hairy pussy", "natural body hair", "armpit hair", "chest hair"
+        "முடி" to listOf(
+            PromptChip("இயற்கை அந்தரங்க முடி", "natural pubic hair"),
+            PromptChip("அடர்த்தியான அந்தரங்க முடி", "thick pubic hair"),
+            PromptChip("சீரமைக்கப்பட்ட முடி", "trimmed pubic hair"),
+            PromptChip("முடி நிறைந்த பிறப்புறுப்பு", "hairy pussy"),
+            PromptChip("இயற்கை உடல் முடி", "natural body hair"),
+            PromptChip("அக்குள் முடி", "armpit hair"),
+            PromptChip("மார்பு முடி", "chest hair")
         )
     )
 
@@ -2891,6 +2952,91 @@ class MainActivity : Activity() {
         renderCategoryTabs()
         renderPromptChips()
         updateDenoiseButtons()
+        updateTokenViewer()
+    }
+
+    private fun estimateClipTokens(text: String): Pair<Int, List<Pair<String, Int>>> {
+        val clean = text.trim()
+        if (clean.isEmpty()) return 0 to emptyList()
+        val matcher = Regex("""[A-Za-z0-9']+|[.,!?;:\-()/\[\]]|[^\sA-Za-z0-9.,!?;:\-()/\[\]']+""")
+        val pieces = mutableListOf<Pair<String, Int>>()
+        var total = 0
+        for (m in matcher.findAll(clean)) {
+            val w = m.value
+            val t = when {
+                w.length == 1 && !w[0].isLetterOrDigit() -> 1
+                w.all { it.code < 128 } -> {
+                    if (w.length <= 7) 1 else ((w.length + 4) / 5)
+                }
+                else -> maxOf(1, (w.toByteArray().size + 1) / 2)
+            }
+            pieces += w to t
+            total += t
+        }
+        return total to pieces
+    }
+
+    private fun updateTokenViewer() {
+        val txtSummary = findViewById<TextView>(R.id.txtTokenSummary) ?: return
+        val prog = findViewById<ProgressBar>(R.id.progTokens) ?: return
+        val txtNeg = findViewById<TextView>(R.id.txtTokenNegSummary)
+        val rowPills = findViewById<LinearLayout>(R.id.rowTokenPills)
+        val viewer = findViewById<View>(R.id.layoutTokenViewer)
+
+        val promptText = editPrompt.text.toString()
+        val (posTokens, pieces) = estimateClipTokens(promptText)
+        val hasNonAscii = promptText.any { it.code >= 128 }
+        val chunkLimit = if (posTokens <= 75) 75 else ((posTokens - 1) / 75 + 1) * 75
+        val chunkNum = ((maxOf(1, posTokens) - 1) / 75) + 1
+        val balance = chunkLimit - posTokens
+
+        val summaryColor = when {
+            hasNonAscii -> Color.parseColor("#FFB74D")
+            posTokens > 75 -> Color.parseColor("#FF8A65")
+            posTokens >= 60 -> Color.parseColor("#FFD54F")
+            else -> Color.parseColor("#80CBC4")
+        }
+        val chunkTag = if (posTokens > 75) " (Chunk $chunkNum)" else ""
+        val warnTag = if (hasNonAscii) " · ⚠ English tags சிறந்தது" else ""
+        txtSummary.text = "Tokens: $posTokens / $chunkLimit$chunkTag · மீதி (Balance): $balance$warnTag"
+        txtSummary.setTextColor(summaryColor)
+
+        prog.max = chunkLimit
+        prog.progress = posTokens.coerceAtMost(chunkLimit)
+        prog.progressTintList = android.content.res.ColorStateList.valueOf(summaryColor)
+
+        if (viewer != null && viewer.visibility == View.VISIBLE && rowPills != null) {
+            val (negTokens, _) = estimateClipTokens(editNegative.text.toString())
+            val negLimit = if (negTokens <= 75) 75 else ((negTokens - 1) / 75 + 1) * 75
+            txtNeg?.text = "Negative Prompt: $negTokens / $negLimit · மீதி (Balance): ${negLimit - negTokens}"
+
+            rowPills.removeAllViews()
+            val d = resources.displayMetrics.density
+            var running = 0
+            for ((word, tCount) in pieces) {
+                running += tCount
+                val inChunk1 = running <= 75
+                val pill = TextView(this).apply {
+                    text = if (tCount > 1) "$word (${tCount}t)" else word
+                    textSize = 10.5f
+                    setPadding((7 * d).toInt(), (3 * d).toInt(), (7 * d).toInt(), (3 * d).toInt())
+                    setBackgroundResource(if (inChunk1) R.drawable.bg_mage_chip else R.drawable.bg_mage_chip_active)
+                    setTextColor(if (inChunk1) Color.parseColor("#B2DFDB") else Color.parseColor("#FFAB91"))
+                    layoutParams = LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.WRAP_CONTENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT
+                    ).apply { marginEnd = (4 * d).toInt() }
+                }
+                rowPills.addView(pill)
+            }
+            if (pieces.isEmpty()) {
+                rowPills.addView(TextView(this).apply {
+                    text = "Prompt box காலியாக உள்ளது — மேலே தமிழ் chips-ஐத் தட்டவும்"
+                    textSize = 10.5f
+                    setTextColor(Color.parseColor("#8E8E9A"))
+                })
+            }
+        }
     }
 
     private fun renderCategoryTabs() {
@@ -2923,9 +3069,9 @@ class MainActivity : Activity() {
     private fun renderPromptChips() {
         rowPromptChips.removeAllViews()
         val d = resources.displayMetrics.density
-        val custom = loadCustomChips()
+        val custom = loadCustomChips().map { PromptChip(it, it) }
         val groups = chipCategories()
-        val tags: List<String> = when (selectedChipCategory) {
+        val chips: List<PromptChip> = when (selectedChipCategory) {
             "All" -> custom + groups.values.flatten()
             "Custom" -> custom
             else -> groups[selectedChipCategory].orEmpty()
@@ -2951,12 +3097,12 @@ class MainActivity : Activity() {
         }
         rowPromptChips.addView(addBtn)
 
-        val customSet = custom.map { it.lowercase() }.toSet()
-        for (tag in tags.distinct()) {
-            val isOn = activeTokens.contains(tag.lowercase())
-            val isCustom = customSet.contains(tag.lowercase())
+        val customSet = custom.map { it.tag.lowercase() }.toSet()
+        for (item in chips.distinctBy { it.tag.lowercase() }) {
+            val isOn = activeTokens.contains(item.tag.lowercase())
+            val isCustom = customSet.contains(item.tag.lowercase())
             val chip = Button(this).apply {
-                text = if (isOn) "✓ $tag" else "+ $tag"
+                text = if (isOn) "✓ ${item.label}" else "+ ${item.label}"
                 isAllCaps = false
                 textSize = 12f
                 setPadding((12 * d).toInt(), 0, (12 * d).toInt(), 0)
@@ -2966,14 +3112,14 @@ class MainActivity : Activity() {
                     LinearLayout.LayoutParams.WRAP_CONTENT,
                     (34 * d).toInt()
                 ).apply { marginEnd = (6 * d).toInt() }
-                setOnClickListener { togglePromptTag(tag) }
+                setOnClickListener { togglePromptTag(item.tag) }
                 if (isCustom) {
                     setOnLongClickListener {
                         android.app.AlertDialog.Builder(this@MainActivity)
                             .setTitle("Remove custom chip?")
-                            .setMessage("Delete '$tag' from custom chips?")
+                            .setMessage("Delete '${item.label}' from custom chips?")
                             .setPositiveButton("Delete") { _, _ ->
-                                val list = loadCustomChips().filterNot { it.equals(tag, ignoreCase = true) }
+                                val list = loadCustomChips().filterNot { it.equals(item.tag, ignoreCase = true) }
                                 saveCustomChips(list)
                                 renderPromptChips()
                             }
