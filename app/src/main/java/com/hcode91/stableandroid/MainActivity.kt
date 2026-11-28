@@ -1,42 +1,47 @@
 package com.hcode91.stableandroid
 
+import android.Manifest
 import android.app.Activity
 import android.app.ActivityManager
+import android.app.AlertDialog
 import android.app.ApplicationExitInfo
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.ContentValues
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.content.res.ColorStateList
 import android.graphics.Bitmap
+import android.graphics.Color
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Environment
 import android.os.Handler
 import android.os.Looper
 import android.provider.MediaStore
+import android.text.Editable
+import android.text.TextWatcher
 import android.view.View
 import android.view.WindowInsets
 import android.view.WindowManager
+import android.view.inputmethod.InputMethodManager
+import android.widget.AdapterView
 import android.widget.ArrayAdapter
 import android.widget.Button
 import android.widget.CheckBox
 import android.widget.EditText
+import android.widget.LinearLayout
 import android.widget.ProgressBar
-import android.widget.SeekBar
+import android.widget.ScrollView
 import android.widget.Spinner
 import android.widget.TextView
-import android.graphics.Color
-import android.graphics.Paint
-import android.text.Editable
-import android.text.TextWatcher
-import android.app.Dialog
-import android.view.Gravity
-import android.widget.FrameLayout
-import android.widget.ImageView
-import android.widget.LinearLayout
 import android.widget.Toast
 import org.json.JSONArray
 import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import kotlin.concurrent.thread
 import kotlin.random.Random
 
@@ -46,1181 +51,718 @@ class MainActivity : Activity() {
         override fun toString() = label
     }
 
-    private val samplers = listOf(
-        Choice("Euler a", 1), Choice("Euler", 0), Choice("DPM++ 2M", 5),
-        Choice("DPM++ 2M v2", 6), Choice("DDIM", 10), Choice("LCM", 9),
-    )
-    private val schedulers = listOf(
-        Choice("Default", -1), Choice("Discrete", 0), Choice("Karras", 1),
-        Choice("Exponential", 2), Choice("LCM", 9),
-    )
-    private val sizes = listOf(Choice("384", 384), Choice("512", 512), Choice("640", 640), Choice("768", 768),
-        Choice("256 (fastest)", 256))
-    private data class Style(val label: String, val tags: String, val negative: String) {
+    private data class SizeChoice(val label: String, val width: Int, val height: Int) {
         override fun toString() = label
     }
-    private val styles = listOf(
-        Style("None", "", ""),
-        Style("Anime", "anime style, cel shading, clean lineart, vibrant colors, detailed eyes, key visual, high quality illustration",
-            "photo, realistic, 3d render"),
-        Style("Cartoon", "cartoon character, bold outlines, flat colors, expressive, animated series style, clean background",
-            "photo, realistic, 3d render, noisy"),
-        Style("3D game character", "stylized 3d video game character, full body, character concept art, unreal engine render, soft studio lighting, high detail",
-            "photo, flat, sketch, cropped"),
-        Style("Pixel art", "pixel art, 16-bit retro video game sprite, limited palette, crisp pixels, full body",
-            "blurry, smooth shading, photo, realistic, 3d"),
-        Style("Chibi", "chibi, cute super deformed character, big head, small body, kawaii, simple background",
-            "photo, realistic, tall"),
-        Style("Comic book", "comic book character, bold ink lines, halftone shading, dynamic pose, vivid colors",
-            "photo, realistic, 3d render"),
+
+    private data class PromptChip(val label: String, val tag: String)
+
+    private data class GeneratedResult(
+        val bitmap: Bitmap,
+        val seed: Long,
+        val width: Int,
+        val height: Int,
+        val steps: Int,
+        val cfg: Float,
+        val sampler: String,
+        val scheduler: String,
+        val elapsedSec: Int,
+        val prompt: String,
+        val negative: String,
+        var savedUri: Uri? = null,
+    )
+
+    private val imgSizes = listOf(
+        SizeChoice("512 × 512 (Square · Fast)", 512, 512),
+        SizeChoice("512 × 768 (Portrait · Best)", 512, 768),
+        SizeChoice("768 × 512 (Landscape)", 768, 512),
+        SizeChoice("384 × 512 (Ultra Fast)", 384, 512),
+        SizeChoice("512 × 640 (4:5 Photo)", 512, 640),
+    )
+
+    private val samplers = listOf(
+        Choice("Euler a", 1),
+        Choice("Euler", 0),
+        Choice("DPM++ 2M", 5),
+        Choice("DPM++ 2M v2", 6),
+        Choice("DDIM", 10),
+        Choice("LCM", 9),
+    )
+
+    private val schedulers = listOf(
+        Choice("Default", -1),
+        Choice("Discrete", 0),
+        Choice("Karras", 1),
+        Choice("Exponential", 2),
+        Choice("LCM", 9),
     )
 
     private val computes = listOf(
-        Choice("CPU", 0), Choice("GPU (Vulkan)", 1), Choice("GPU + CPU for VAE (encode/decode)", 2),
-        Choice("GPU for main model only (text + VAE on CPU)", 3),
+        Choice("CPU", 0),
+        Choice("GPU (Vulkan · Honor X9c)", 1),
+        Choice("GPU + CPU VAE", 2),
+        Choice("GPU UNet only", 3),
     )
-    private val areas = listOf(Choice("Only masked", 1), Choice("Whole image", 0))
+
     private val weightTypes = listOf(
-        Choice("F16 (recommended)", 1), Choice("As stored in file", -1),
-        Choice("Q8_0 (less RAM)", 8), Choice("Q5_0", 6), Choice("Q4_0 (least RAM)", 2),
+        Choice("Q8_0 (Best for 8–12GB RAM)", 8),
+        Choice("F16 (Full FP16)", 1),
+        Choice("As stored in file", -1),
+        Choice("Q5_0 (Less RAM)", 6),
+        Choice("Q4_0 (Minimum RAM)", 2),
     )
 
-    private lateinit var canvas: MaskCanvasView
-    private lateinit var txtStatus: TextView
-    private lateinit var txtModel: TextView
-    private lateinit var txtLog: TextView
-    private lateinit var progress: ProgressBar
-    private lateinit var btnGenerate: Button
-    private lateinit var btnCancel: Button
-    private lateinit var btnSave: Button
-    private lateinit var btnUseResult: Button
-    private lateinit var btnLoadModel: Button
-    private lateinit var btnBrush: Button
-    private lateinit var btnToggle: Button
-    private lateinit var editPrompt: EditText
-    private lateinit var editNegative: EditText
-    private lateinit var editSteps: EditText
-    private lateinit var editCfg: EditText
-    private lateinit var editStrength: EditText
-    private lateinit var editSeed: EditText
-    private lateinit var editThreads: EditText
-    private lateinit var editClipSkip: EditText
-    private lateinit var spinSampler: Spinner
-    private lateinit var spinScheduler: Spinner
-    private lateinit var spinSize: Spinner
-    private lateinit var spinArea: Spinner
-    private lateinit var spinWeights: Spinner
-    private lateinit var spinCompute: Spinner
-    private lateinit var chkGpuSafe: CheckBox
-    private lateinit var chkFastVae: CheckBox
-    private var loadedWithTae = false
-    private var loadedIsInpaint = false
-    private lateinit var spinStyle: Spinner
-    private lateinit var btnTabInpaint: Button
-    private lateinit var btnTabCreate: Button
-    /** 0 = Inpaint tab, 1 = Stylize tab. */
-    private var stylizeSource: Bitmap? = null
-    private var mode = 0   // 0 = Inpaint, 1 = Img2Img, 2 = Text to image
-    // Img2Img and Text each keep their own results (index = mode).
-    private val galResults = Array(4) { mutableListOf<Bitmap>() }
-    private val galSeeds = Array(4) { mutableListOf<Long>() }
-    private val galIndex = IntArray(4)
-    // Video tab (mode 3): the last clip's raw frames, kept for saving as a GIF.
-    private var videoBytes: ByteArray? = null
-    private var videoW = 0
-    private var videoH = 0
-    private val videoFps = 8
-    private var loadedWithMotion = false
-    private val frameChoices = listOf(Choice("8 frames (1 second)", 8), Choice("12 frames (1.5 seconds)", 12),
-        Choice("16 frames (2 seconds)", 16))
-    private val createResults get() = galResults[mode]
-    private val createSeeds get() = galSeeds[mode]
-    private var createIndex
-        get() = galIndex[mode]
-        set(v) { galIndex[mode] = v }
-    private lateinit var spinTxtSize: Spinner
-    private lateinit var btnTabText: Button
-    private val txtSizes = listOf(
-        Choice("512×512", 0), Choice("384×512 portrait", 1), Choice("512×384 landscape", 2),
-        Choice("512×768 portrait", 3), Choice("768×512 landscape", 4), Choice("384×384 fast", 5),
-    )
-    private val txtDims = listOf(512 to 512, 384 to 512, 512 to 384, 512 to 768, 768 to 512, 384 to 384)
-    private var loadedBackend = "cpu"
-    private lateinit var chkBlend: CheckBox
-    private lateinit var chkFlash: CheckBox
-    private lateinit var chkMmap: CheckBox
-    private lateinit var chkTiling: CheckBox
-
-    private val prefs by lazy { getSharedPreferences("settings", MODE_PRIVATE) }
-    private val ui = Handler(Looper.getMainLooper())
-
-    private var modelFile: File? = null
-    private var loraFile: File? = null
-    private lateinit var txtLora: TextView
-    private lateinit var editLoraStrength: EditText
-    private var loadedModelName: String? = null
-    private var busy = false
-    @Volatile private var downloadingModel = false
-    @Volatile private var downloadToken = 0L
-    private var lastSeed = -1L
-    private val results = mutableListOf<Bitmap>()
-    private val resultSeeds = mutableListOf<Long>()
-    private var resultIndex = 0
-    private var batchSize = 1
-    private var stopRequested = false
-    private lateinit var editImages: EditText
-    private lateinit var txtResult: TextView
-    private lateinit var rowResults: View
-    private lateinit var emptySourceOverlay: View
-    private lateinit var btnChangeSource: Button
-    private lateinit var txtModeHint: TextView
-    private lateinit var rowPromptCategories: LinearLayout
-    private lateinit var rowPromptChips: LinearLayout
-    private var selectedChipCategory = "All"
-    private var comparingOutput = false
+    // Screens & navigation
     private lateinit var screenHome: View
     private lateinit var screenSettings: View
+    private lateinit var frontScroll: ScrollView
+
+    // Header & status
     private lateinit var txtModelQuick: TextView
-    private lateinit var cardOutput: View
-    private lateinit var imgOutputPreview: ImageView
-    private lateinit var btnCompareOutput: Button
+    private lateinit var btnQuickLoad: Button
+    private lateinit var btnTurbo: Button
+    private lateinit var btnSettings: Button
+    private lateinit var btnBackSettings: Button
+    private lateinit var progress: ProgressBar
+    private lateinit var txtStatus: TextView
+    private lateinit var btnCancel: Button
     private lateinit var progressSettings: ProgressBar
     private lateinit var txtSettingsStatus: TextView
     private lateinit var btnSettingsCancel: Button
-    private lateinit var chkUseMirror: CheckBox
-    private lateinit var btnQuickLoad: Button
-    private lateinit var btnQuickLog: Button
-    private lateinit var btnTurbo: Button
-    private lateinit var chkTurbo: CheckBox
-    private var turboEnabled = false
-    private var syncingTurbo = false
-    @Volatile private var genStartedAtMs = 0L
-    private val logBuffer = StringBuilder()
 
-    private val poller = object : Runnable {
+    // Output preview
+    private lateinit var previewView: ZoomImageView
+    private lateinit var emptyPreviewOverlay: View
+    private lateinit var rowResultActions: View
+    private lateinit var btnPrev: Button
+    private lateinit var txtResultIndex: TextView
+    private lateinit var btnNext: Button
+    private lateinit var btnSave: Button
+    private lateinit var btnShare: Button
+    private lateinit var btnInfo: Button
+
+    // Prompt & Tokens
+    private lateinit var editPrompt: EditText
+    private lateinit var btnClearPrompt: Button
+    private lateinit var txtTokenSummary: TextView
+    private lateinit var btnTokenViewer: Button
+    private lateinit var progTokens: ProgressBar
+    private lateinit var layoutTokenViewer: View
+    private lateinit var txtTokenNegSummary: TextView
+    private lateinit var rowTokenPills: LinearLayout
+    private lateinit var rowPromptCategories: LinearLayout
+    private lateinit var rowPromptChips: LinearLayout
+    private lateinit var btnGenerate: Button
+
+    // Settings
+    private lateinit var txtModel: TextView
+    private lateinit var btnDlChillout: Button
+    private lateinit var btnLoadModel: Button
+    private lateinit var btnPickLocalModel: Button
+    private lateinit var btnDlLcm: Button
+    private lateinit var btnDlTurnip: Button
+    private lateinit var btnRemoveTurnip: Button
+    private lateinit var txtDriverStatus: TextView
+    private lateinit var chkMirror: CheckBox
+    private lateinit var chkAutoLoad: CheckBox
+    private lateinit var editNegative: EditText
+    private lateinit var spinImgSize: Spinner
+    private lateinit var editSteps: EditText
+    private lateinit var editCfg: EditText
+    private lateinit var editImages: EditText
+    private lateinit var spinSampler: Spinner
+    private lateinit var spinScheduler: Spinner
+    private lateinit var editSeed: EditText
+    private lateinit var editClipSkip: EditText
+    private lateinit var editLoraStrength: EditText
+    private lateinit var spinCompute: Spinner
+    private lateinit var spinWeights: Spinner
+    private lateinit var editThreads: EditText
+    private lateinit var chkAutoSave: CheckBox
+    private lateinit var chkFlash: CheckBox
+    private lateinit var chkMmap: CheckBox
+    private lateinit var chkFastVae: CheckBox
+    private lateinit var chkGpuSafe: CheckBox
+    private lateinit var chkGpuF32: CheckBox
+    private lateinit var txtLog: TextView
+    private lateinit var btnCopyLog: Button
+    private lateinit var btnClearLog: Button
+
+    private val prefs by lazy { getSharedPreferences("dream_settings", MODE_PRIVATE) }
+    private val ui = Handler(Looper.getMainLooper())
+    private val logFile by lazy { File(filesDir, "app.log") }
+
+    private val results = mutableListOf<GeneratedResult>()
+    private var resultIdx = -1
+
+    private var selectedChipCategory = "All"
+    private var modelFile: File? = null
+    private var loraFile: File? = null
+    private var loadedModelName: String? = null
+    private var loadedBackend = "cpu"
+    private var loadedWithTae = false
+
+    @Volatile private var busy = false
+    @Volatile private var generating = false
+    @Volatile private var downloading = false
+    @Volatile private var cancelled = false
+    @Volatile private var downloadToken = 0L
+
+    private var turboEnabled = false
+    private var customDriverActive = false
+    private var startupNotes = ""
+    private var defaultThreads = 4
+    private var lastStage = ""
+
+    private val progressPoll = object : Runnable {
         override fun run() {
-            pollNative()
-            if (busy) ui.postDelayed(this, 300)
+            if (!busy) return
+            val s = SdNative.drainLog()
+            if (s.isNotEmpty()) appendLog(s)
+            if (generating) {
+                val p = SdNative.progress()
+                val stage = SdNative.stage()
+                if (stage.isNotEmpty() && stage != lastStage) {
+                    lastStage = stage
+                    appendLog("Stage: $stage")
+                }
+                val cur = p.getOrNull(0) ?: 0
+                val total = p.getOrNull(1) ?: 0
+                val imgCur = (p.getOrNull(2) ?: 0).coerceAtLeast(1)
+                val imgTotal = (p.getOrNull(3) ?: 1).coerceAtLeast(1)
+                val stepSec = SdNative.lastStepTime()
+                if (total > 0 && cur > 0) {
+                    progress.isIndeterminate = false
+                    progressSettings.isIndeterminate = false
+                    progress.max = total
+                    progressSettings.max = total
+                    progress.progress = cur.coerceAtMost(total)
+                    progressSettings.progress = cur.coerceAtMost(total)
+                    val rem = (total - cur).coerceAtLeast(0)
+                    val eta = if (stepSec > 0.05f) " · ~${(rem * stepSec).toInt()}s" else ""
+                    val prefix = if (imgTotal > 1) "Image $imgCur/$imgTotal · " else ""
+                    val msg = "${prefix}Step $cur/$total$eta"
+                    txtStatus.text = msg
+                    txtSettingsStatus.text = msg
+                    WorkService.update(this@MainActivity, msg, cur, total)
+                } else {
+                    val msg = if (stage.isNotEmpty()) stage else "Generating image…"
+                    txtStatus.text = msg
+                    txtSettingsStatus.text = msg
+                }
+            }
+            ui.postDelayed(this, 350L)
         }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        applyGpuEnv()
         super.onCreate(savedInstanceState)
         installCrashLogger()
-        applyGpuEnv()
         setContentView(R.layout.activity_main)
+        applyEdgeToEdge()
         bindViews()
-        applyInsets()
         setupSpinners()
-        restorePrefs()
+        loadPrefs()
+        discoverLocalModels()
         setupListeners()
-        showPreviousSession()
+        setupPromptChips()
         checkGpuCrashMarker()
-        // The queue only lives for one session; drop photos left over from a previous one.
-        try { queueDir().listFiles()?.forEach { it.delete() } } catch (_: Throwable) { }
+        notePreviousExit()
 
-        thread {
-            val info = (try { SdNative.systemInfo() } catch (t: Throwable) { "native library failed to load: $t" }) +
-                "\nGPU safe mode: " + (if (prefs.getBoolean("gpuSafe", true)) "on" else "off") +
-                " · full precision: " + (if (prefs.getBoolean("gpuF32", false)) "on" else "off") +
-                (if (startupNotes.isEmpty()) "\nGPU driver: system" else "\n" + startupNotes.trimEnd())
-            ui.post { appendLog(info) }
+        ui.post {
+            val hw = try { SdNative.systemInfo() } catch (_: Throwable) { "" }
+            val ramMb = ActivityManager.MemoryInfo().let {
+                getSystemService(ActivityManager::class.java).getMemoryInfo(it)
+                (it.totalMem / (1024 * 1024)).toInt()
+            }
+            defaultThreads = try {
+                SdNative.physicalCores().coerceIn(2, 6)
+            } catch (_: Throwable) { 4 }
+            if (!prefs.contains("threads")) editThreads.setText(defaultThreads.toString())
+            appendLog("Dream Image started · RAM: ${ramMb} MB · $hw")
+            if (startupNotes.isNotEmpty()) appendLog(startupNotes.trimEnd())
+            updateUi()
+            if (chkAutoLoad.isChecked && modelFile != null && !SdNative.isLoaded()) {
+                loadSelectedModel(autoTriggered = true)
+            }
         }
-        handleIncomingIntent(intent)
-        applyMode()
-    }
-
-    override fun onNewIntent(intent: Intent) {
-        super.onNewIntent(intent)
-        handleIncomingIntent(intent)
-    }
-
-    private var visible = false
-
-    override fun onStart() {
-        super.onStart()
-        visible = true
-    }
-
-    override fun onStop() {
-        super.onStop()
-        visible = false
-    }
-
-    @Suppress("DEPRECATION")
-    override fun onBackPressed() {
-        if (::screenSettings.isInitialized && screenSettings.visibility == View.VISIBLE) {
-            showSettingsScreen(false)
-            return
-        }
-        super.onBackPressed()
-    }
-
-    override fun onPause() {
-        super.onPause()
-        savePrefs()
     }
 
     override fun onDestroy() {
+        ui.removeCallbacks(progressPoll)
+        if (isFinishing) savePrefs()
         super.onDestroy()
-        if (isFinishing && !busy) {
-            SdNative.freeModel()
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onBackPressed() {
+        if (screenSettings.visibility == View.VISIBLE) {
+            showSettings(false)
+        } else {
+            @Suppress("DEPRECATION")
+            super.onBackPressed()
         }
     }
 
-    // ---------------------------------------------------------------- setup
+    @Deprecated("Deprecated in Java")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (resultCode != RESULT_OK || data?.data == null) return
+        val uri = data.data ?: return
+        if (requestCode == REQ_PICK_MODEL) {
+            importLocalModel(uri)
+        }
+    }
 
     private fun bindViews() {
-        canvas = findViewById(R.id.canvas)
-        txtStatus = findViewById(R.id.txtStatus)
-        txtModel = findViewById(R.id.txtModel)
-        txtLog = findViewById(R.id.txtLog)
-        progress = findViewById(R.id.progress)
-        btnGenerate = findViewById(R.id.btnGenerate)
-        btnCancel = findViewById(R.id.btnCancel)
-        btnSave = findViewById(R.id.btnSave)
-        btnUseResult = findViewById(R.id.btnUseResult)
-        btnLoadModel = findViewById(R.id.btnLoadModel)
-        btnBrush = findViewById(R.id.btnBrush)
-        btnToggle = findViewById(R.id.btnToggle)
-        editPrompt = findViewById(R.id.editPrompt)
-        editNegative = findViewById(R.id.editNegative)
-        editSteps = findViewById(R.id.editSteps)
-        editCfg = findViewById(R.id.editCfg)
-        editStrength = findViewById(R.id.editStrength)
-        editSeed = findViewById(R.id.editSeed)
-        editThreads = findViewById(R.id.editThreads)
-        editClipSkip = findViewById(R.id.editClipSkip)
-        spinSampler = findViewById(R.id.spinSampler)
-        spinScheduler = findViewById(R.id.spinScheduler)
-        spinSize = findViewById(R.id.spinSize)
-        spinArea = findViewById(R.id.spinArea)
-        spinWeights = findViewById(R.id.spinWeights)
-        spinCompute = findViewById(R.id.spinCompute)
-        chkGpuSafe = findViewById(R.id.chkGpuSafe)
-        chkFastVae = findViewById(R.id.chkFastVae)
-        txtLora = findViewById(R.id.txtLora)
-        editLoraStrength = findViewById(R.id.editLoraStrength)
-        spinStyle = findViewById(R.id.spinStyle)
-        btnTabInpaint = findViewById(R.id.btnTabInpaint)
-        btnTabCreate = findViewById(R.id.btnTabCreate)
-        btnTabText = findViewById(R.id.btnTabText)
-        spinTxtSize = findViewById(R.id.spinTxtSize)
-        chkBlend = findViewById(R.id.chkBlend)
-        chkFlash = findViewById(R.id.chkFlash)
-        chkMmap = findViewById(R.id.chkMmap)
-        chkTiling = findViewById(R.id.chkTiling)
-        editImages = findViewById(R.id.editImages)
-        txtResult = findViewById(R.id.txtResult)
-        rowResults = findViewById(R.id.rowResults)
-        emptySourceOverlay = findViewById(R.id.emptySourceOverlay)
-        btnChangeSource = findViewById(R.id.btnChangeSource)
-        txtModeHint = findViewById(R.id.txtModeHint)
-        rowPromptCategories = findViewById(R.id.rowPromptCategories)
-        rowPromptChips = findViewById(R.id.rowPromptChips)
         screenHome = findViewById(R.id.screenHome)
         screenSettings = findViewById(R.id.screenSettings)
+        frontScroll = findViewById(R.id.frontScroll)
+
         txtModelQuick = findViewById(R.id.txtModelQuick)
-        cardOutput = findViewById(R.id.cardOutput)
-        imgOutputPreview = findViewById(R.id.imgOutputPreview)
-        btnCompareOutput = findViewById(R.id.btnCompareOutput)
+        btnQuickLoad = findViewById(R.id.btnQuickLoad)
+        btnTurbo = findViewById(R.id.btnTurbo)
+        btnSettings = findViewById(R.id.btnSettings)
+        btnBackSettings = findViewById(R.id.btnBackSettings)
+        progress = findViewById(R.id.progress)
+        txtStatus = findViewById(R.id.txtStatus)
+        btnCancel = findViewById(R.id.btnCancel)
         progressSettings = findViewById(R.id.progressSettings)
         txtSettingsStatus = findViewById(R.id.txtSettingsStatus)
         btnSettingsCancel = findViewById(R.id.btnSettingsCancel)
-        chkUseMirror = findViewById(R.id.chkUseMirror)
-        btnQuickLoad = findViewById(R.id.btnQuickLoad)
-        btnQuickLog = findViewById(R.id.btnQuickLog)
-        btnTurbo = findViewById(R.id.btnTurbo)
-        chkTurbo = findViewById(R.id.chkTurbo)
+
+        previewView = findViewById(R.id.previewView)
+        emptyPreviewOverlay = findViewById(R.id.emptyPreviewOverlay)
+        rowResultActions = findViewById(R.id.rowResultActions)
+        btnPrev = findViewById(R.id.btnPrev)
+        txtResultIndex = findViewById(R.id.txtResultIndex)
+        btnNext = findViewById(R.id.btnNext)
+        btnSave = findViewById(R.id.btnSave)
+        btnShare = findViewById(R.id.btnShare)
+        btnInfo = findViewById(R.id.btnInfo)
+
+        editPrompt = findViewById(R.id.editPrompt)
+        btnClearPrompt = findViewById(R.id.btnClearPrompt)
+        txtTokenSummary = findViewById(R.id.txtTokenSummary)
+        btnTokenViewer = findViewById(R.id.btnTokenViewer)
+        progTokens = findViewById(R.id.progTokens)
+        layoutTokenViewer = findViewById(R.id.layoutTokenViewer)
+        txtTokenNegSummary = findViewById(R.id.txtTokenNegSummary)
+        rowTokenPills = findViewById(R.id.rowTokenPills)
+        rowPromptCategories = findViewById(R.id.rowPromptCategories)
+        rowPromptChips = findViewById(R.id.rowPromptChips)
+        btnGenerate = findViewById(R.id.btnGenerate)
+
+        txtModel = findViewById(R.id.txtModel)
+        btnDlChillout = findViewById(R.id.btnDlChillout)
+        btnLoadModel = findViewById(R.id.btnLoadModel)
+        btnPickLocalModel = findViewById(R.id.btnPickLocalModel)
+        btnDlLcm = findViewById(R.id.btnDlLcm)
+        btnDlTurnip = findViewById(R.id.btnDlTurnip)
+        btnRemoveTurnip = findViewById(R.id.btnRemoveTurnip)
+        txtDriverStatus = findViewById(R.id.txtDriverStatus)
+        chkMirror = findViewById(R.id.chkMirror)
+        chkAutoLoad = findViewById(R.id.chkAutoLoad)
+        editNegative = findViewById(R.id.editNegative)
+        spinImgSize = findViewById(R.id.spinImgSize)
+        editSteps = findViewById(R.id.editSteps)
+        editCfg = findViewById(R.id.editCfg)
+        editImages = findViewById(R.id.editImages)
+        spinSampler = findViewById(R.id.spinSampler)
+        spinScheduler = findViewById(R.id.spinScheduler)
+        editSeed = findViewById(R.id.editSeed)
+        editClipSkip = findViewById(R.id.editClipSkip)
+        editLoraStrength = findViewById(R.id.editLoraStrength)
+        spinCompute = findViewById(R.id.spinCompute)
+        spinWeights = findViewById(R.id.spinWeights)
+        editThreads = findViewById(R.id.editThreads)
+        chkAutoSave = findViewById(R.id.chkAutoSave)
+        chkFlash = findViewById(R.id.chkFlash)
+        chkMmap = findViewById(R.id.chkMmap)
+        chkFastVae = findViewById(R.id.chkFastVae)
+        chkGpuSafe = findViewById(R.id.chkGpuSafe)
+        chkGpuF32 = findViewById(R.id.chkGpuF32)
+        txtLog = findViewById(R.id.txtLog)
+        btnCopyLog = findViewById(R.id.btnCopyLog)
+        btnClearLog = findViewById(R.id.btnClearLog)
     }
 
-    private fun applyInsets() {
-        val root = findViewById<View>(R.id.root)
-        root.setOnApplyWindowInsetsListener { v, insets ->
-            if (Build.VERSION.SDK_INT >= 30) {
-                val b = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.ime())
-                v.setPadding(b.left, b.top, b.right, b.bottom)
-            } else {
-                @Suppress("DEPRECATION")
-                v.setPadding(insets.systemWindowInsetLeft, insets.systemWindowInsetTop,
-                    insets.systemWindowInsetRight, insets.systemWindowInsetBottom)
-            }
-            insets
-        }
-    }
-
-    private fun <T> adapter(items: List<T>) =
+    private fun <T> spinnerAdapter(items: List<T>) =
         ArrayAdapter(this, android.R.layout.simple_spinner_item, items).apply {
             setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item)
         }
 
     private fun setupSpinners() {
-        spinSampler.adapter = adapter(samplers)
-        spinScheduler.adapter = adapter(schedulers)
-        spinSize.adapter = adapter(sizes)
-        spinArea.adapter = adapter(areas)
-        spinWeights.adapter = adapter(weightTypes)
-        spinCompute.adapter = adapter(computes)
-        spinStyle.adapter = adapter(styles)
-        spinTxtSize.adapter = adapter(txtSizes)
+        spinImgSize.adapter = spinnerAdapter(imgSizes)
+        spinSampler.adapter = spinnerAdapter(samplers)
+        spinScheduler.adapter = spinnerAdapter(schedulers)
+        spinCompute.adapter = spinnerAdapter(computes)
+        spinWeights.adapter = spinnerAdapter(weightTypes)
+    }
+
+    private fun loadPrefs() {
+        editPrompt.setText(prefs.getString("prompt", ""))
+        editNegative.setText(prefs.getString("negative", DEFAULT_NEGATIVE))
+        spinImgSize.setSelection(prefs.getInt("imgSizeIdx", 1).coerceIn(0, imgSizes.lastIndex))
+        editSteps.setText(prefs.getString("steps", "20"))
+        editCfg.setText(prefs.getString("cfg", "7.0"))
+        editImages.setText(prefs.getString("images", "1"))
+        spinSampler.setSelection(prefs.getInt("sampler", 2).coerceIn(0, samplers.lastIndex))
+        spinScheduler.setSelection(prefs.getInt("scheduler", 2).coerceIn(0, schedulers.lastIndex))
+        editSeed.setText(prefs.getString("seed", "-1"))
+        editClipSkip.setText(prefs.getString("clipSkip", "2"))
+        editLoraStrength.setText(prefs.getString("loraStrength", "0.9"))
+        spinCompute.setSelection(prefs.getInt("compute", 1).coerceIn(0, computes.lastIndex))
+        spinWeights.setSelection(prefs.getInt("weights", 0).coerceIn(0, weightTypes.lastIndex))
+        editThreads.setText(prefs.getString("threads", "4"))
+
+        chkMirror.isChecked = prefs.getBoolean("mirror", false)
+        chkAutoLoad.isChecked = prefs.getBoolean("autoLoad", true)
+        chkAutoSave.isChecked = prefs.getBoolean("autoSave", true)
+        chkFlash.isChecked = prefs.getBoolean("flash", true)
+        chkMmap.isChecked = prefs.getBoolean("mmap", true)
+        chkFastVae.isChecked = prefs.getBoolean("fastVae", false)
+        chkGpuSafe.isChecked = prefs.getBoolean("gpuSafe", true)
+        chkGpuF32.isChecked = prefs.getBoolean("gpuF32", false)
+        turboEnabled = prefs.getBoolean("turbo", false)
+    }
+
+    private fun savePrefs() {
+        prefs.edit()
+            .putString("prompt", editPrompt.text.toString())
+            .putString("negative", editNegative.text.toString())
+            .putInt("imgSizeIdx", spinImgSize.selectedItemPosition)
+            .putString("steps", editSteps.text.toString())
+            .putString("cfg", editCfg.text.toString())
+            .putString("images", editImages.text.toString())
+            .putInt("sampler", spinSampler.selectedItemPosition)
+            .putInt("scheduler", spinScheduler.selectedItemPosition)
+            .putString("seed", editSeed.text.toString())
+            .putString("clipSkip", editClipSkip.text.toString())
+            .putString("loraStrength", editLoraStrength.text.toString())
+            .putInt("compute", spinCompute.selectedItemPosition)
+            .putInt("weights", spinWeights.selectedItemPosition)
+            .putString("threads", editThreads.text.toString())
+            .putBoolean("mirror", chkMirror.isChecked)
+            .putBoolean("autoLoad", chkAutoLoad.isChecked)
+            .putBoolean("autoSave", chkAutoSave.isChecked)
+            .putBoolean("flash", chkFlash.isChecked)
+            .putBoolean("mmap", chkMmap.isChecked)
+            .putBoolean("fastVae", chkFastVae.isChecked)
+            .putBoolean("gpuSafe", chkGpuSafe.isChecked)
+            .putBoolean("gpuF32", chkGpuF32.isChecked)
+            .putBoolean("turbo", turboEnabled)
+            .apply()
+    }
+
+    private fun discoverLocalModels() {
+        val lib = ModelStore.library(this)
+        val chill = lib.firstOrNull { it.name.equals(ModelDownloader.chilloutMix.fileName, true) }
+        modelFile = chill ?: lib.firstOrNull()
+        val lcm = File(ModelStore.dir(this, "loras"), ModelDownloader.lcmLora.fileName)
+        loraFile = if (lcm.exists() && ModelStore.checkFile(lcm) == null) lcm else null
+        if (loraFile == null && turboEnabled) {
+            turboEnabled = false
+        }
     }
 
     private fun setupListeners() {
-        findViewById<Button>(R.id.btnImage).setOnClickListener { if (!restoringBlocks()) pickUnifiedImage() }
-        emptySourceOverlay.setOnClickListener { if (!restoringBlocks()) pickUnifiedImage() }
-        btnChangeSource.setOnClickListener { if (!restoringBlocks()) pickUnifiedImage() }
-        findViewById<Button>(R.id.btnOpenSettings).setOnClickListener { showSettingsScreen(true) }
-        btnQuickLoad.setOnClickListener { onQuickLoadClicked() }
-        btnQuickLog.setOnClickListener { showQuickLogDialog() }
-        btnTurbo.setOnClickListener { if (!busy) toggleTurbo(fromUser = true) }
-        chkTurbo.setOnCheckedChangeListener { _, isChecked ->
-            if (!syncingTurbo && isChecked != turboEnabled) toggleTurbo(fromUser = true)
-        }
-        txtModelQuick.setOnClickListener { showQuickModelDialog() }
-        editSteps.addTextChangedListener(object : TextWatcher {
-            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
-            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
-            override fun afterTextChanged(s: Editable?) {
-                if (::txtModelQuick.isInitialized) refreshQuickModelBar()
-            }
-        })
-        findViewById<Button>(R.id.btnSettingsBack).setOnClickListener { showSettingsScreen(false) }
-        btnSettingsCancel.setOnClickListener { btnCancel.performClick() }
-        btnCompareOutput.setOnClickListener {
-            if (currentResult() == null) return@setOnClickListener
-            comparingOutput = !comparingOutput
-            updateOutputPreview()
-        }
-        imgOutputPreview.setOnClickListener { showZoomOutputDialog() }
-        findViewById<Button>(R.id.btnZoomOutput).setOnClickListener { showZoomOutputDialog() }
-        findViewById<Button>(R.id.btnMageClear).setOnClickListener {
+        btnSettings.setOnClickListener { showSettings(true) }
+        btnBackSettings.setOnClickListener { showSettings(false) }
+
+        btnQuickLoad.setOnClickListener {
             if (busy) return@setOnClickListener
-            if (mode == 0 && canvas.hasMask()) {
-                canvas.clearMask()
-                toast("Mask cleared")
-            } else if (currentResult() != null) {
-                clearResults()
-                clearCreateResults()
-                refreshStylizePreview()
-                updateUi()
-                toast("Result cleared")
-            } else if (editPrompt.text.isNotBlank()) {
-                editPrompt.setText("")
-                toast("Prompt cleared")
+            discoverLocalModels()
+            if (modelFile == null) {
+                confirmDownloadSpec(ModelDownloader.chilloutMix)
             } else {
-                toast("Nothing to clear")
+                loadSelectedModel(autoTriggered = false)
             }
         }
-        val denoiseButtons = listOf(
-            R.id.btnDenoiseSubtle to "0.45",
-            R.id.btnDenoiseBalanced to "0.65",
-            R.id.btnDenoiseStrong to "0.85",
-            R.id.btnDenoiseFull to "1.0"
-        )
-        for ((id, valStr) in denoiseButtons) {
-            findViewById<Button>(id).setOnClickListener {
-                editStrength.setText(valStr)
-                updateDenoiseButtons()
-            }
+
+        btnTurbo.setOnClickListener { toggleTurbo() }
+        btnGenerate.setOnClickListener { startGeneration() }
+
+        btnCancel.setOnClickListener { cancelActiveWork() }
+        btnSettingsCancel.setOnClickListener { cancelActiveWork() }
+
+        btnClearPrompt.setOnClickListener {
+            editPrompt.setText("")
+            renderPromptChips()
+            updateTokenViewer()
         }
-        editStrength.addTextChangedListener(object : TextWatcher {
-            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
-            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
-            override fun afterTextChanged(s: Editable?) { updateDenoiseButtons() }
-        })
-        editPrompt.addTextChangedListener(object : TextWatcher {
+
+        btnTokenViewer.setOnClickListener {
+            val open = layoutTokenViewer.visibility != View.VISIBLE
+            layoutTokenViewer.visibility = if (open) View.VISIBLE else View.GONE
+            btnTokenViewer.text = if (open) "Tokens ▴" else "Tokens ▾"
+            if (open) updateTokenViewer()
+        }
+
+        val tokenWatcher = object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
             override fun afterTextChanged(s: Editable?) {
-                renderPromptChips()
                 updateTokenViewer()
+                renderPromptChips()
             }
-        })
+        }
+        editPrompt.addTextChangedListener(tokenWatcher)
         editNegative.addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
             override fun afterTextChanged(s: Editable?) { updateTokenViewer() }
         })
-        findViewById<Button>(R.id.btnTokenViewer).setOnClickListener {
-            val box = findViewById<View>(R.id.layoutTokenViewer)
-            val open = box.visibility != View.VISIBLE
-            box.visibility = if (open) View.VISIBLE else View.GONE
-            findViewById<Button>(R.id.btnTokenViewer).text = if (open) "Tokens ▴" else "Tokens ▾"
-            if (open) updateTokenViewer()
-        }
-        setupPromptChips()
-        btnBrush.setOnClickListener {
-            canvas.erasing = !canvas.erasing
-            btnBrush.text = if (canvas.erasing) "Eraser" else "Brush"
-        }
-        findViewById<Button>(R.id.btnUndo).setOnClickListener { canvas.undo() }
-        findViewById<Button>(R.id.btnClear).setOnClickListener { canvas.clearMask() }
-        findViewById<Button>(R.id.btnInvert).setOnClickListener { canvas.invertMask() }
-        findViewById<Button>(R.id.btnExpand).setOnClickListener { if (!busy && !restoringBlocks()) showExpandDialog() }
-        findViewById<Button>(R.id.btnFit).setOnClickListener { canvas.resetView() }
-        btnToggle.setOnClickListener {
-            if (canvas.result != null && !restoringBlocks()) {
-                canvas.showResult = !canvas.showResult
-                updateUi()
+
+        btnPrev.setOnClickListener {
+            if (resultIdx > 0) {
+                resultIdx--
+                showCurrentResult()
             }
         }
-        findViewById<SeekBar>(R.id.seekBrush).apply {
-            canvas.brushSizePx = progress * resources.displayMetrics.density / 2f
-            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-                override fun onProgressChanged(s: SeekBar, p: Int, fromUser: Boolean) {
-                    canvas.brushSizePx = p * resources.displayMetrics.density / 2f
-                }
-                override fun onStartTrackingTouch(s: SeekBar) {}
-                override fun onStopTrackingTouch(s: SeekBar) {}
-            })
-        }
-        btnGenerate.setOnClickListener { generate() }
-        btnCancel.setOnClickListener {
-            if (downloadingModel) {
-                ModelDownloader.cancel()
-                txtStatus.text = "Cancelling download… (progress saved)"
-                return@setOnClickListener
-            }
-            // In a queue, the first tap lets the current photo finish and then stops.
-            if (queueRunning && !queueStop) {
-                queueStop = true
-                btnCancel.text = "Stop now"
-                appendLog("Stopping the queue after the current photo…")
-            } else if (queueRunning) {
-                SdNative.cancel(false)
-                txtStatus.text = "Cancelling…"
-            }
-            // With several images, the first tap keeps the ones already finished.
-            else if (batchSize > 1 && !stopRequested) {
-                stopRequested = true
-                SdNative.cancel(true)
-                btnCancel.text = "Stop now"
-                appendLog("Stopping after the current image…")
-            } else {
-                SdNative.cancel(false)
-                txtStatus.text = "Cancelling…"
+        btnNext.setOnClickListener {
+            if (resultIdx in 0 until results.lastIndex) {
+                resultIdx++
+                showCurrentResult()
             }
         }
-        findViewById<Button>(R.id.btnPrev).setOnClickListener { showResultAt(currentIndex() - 1) }
-        findViewById<Button>(R.id.btnNext).setOnClickListener { showResultAt(currentIndex() + 1) }
-        canvas.onSwipe = { dir -> showResultAt(currentIndex() + dir) }
-        btnTabInpaint.setOnClickListener { switchMode(0) }
-        btnTabCreate.setOnClickListener { switchMode(1) }
-        btnTabText.setOnClickListener { switchMode(2) }
-        findViewById<Button>(R.id.btnTabVideo).setOnClickListener { switchMode(3) }
-        findViewById<Button>(R.id.btnQueueAdd).setOnClickListener { addToQueue() }
-        findViewById<Button>(R.id.btnQueueRun).setOnClickListener { runQueue() }
-        findViewById<Button>(R.id.btnQueueClear).setOnClickListener { clearQueue() }
-        findViewById<Button>(R.id.btnChooseMotion).setOnClickListener { if (!busy) pickFile(REQ_MOTION) }
-        findViewById<Spinner>(R.id.spinFrames).apply {
-            adapter = adapter(frameChoices)
-            setSelection(prefs.getInt("frames", 0).coerceIn(0, frameChoices.size - 1))
-        }
-        findViewById<Button>(R.id.btnStylePhoto).setOnClickListener { pickImage(REQ_STYLE_IMAGE) }
-        findViewById<Button>(R.id.btnCreateExpand).setOnClickListener { if (!busy && !restoringBlocks()) showExpandDialog() }
-        btnSave.setOnClickListener { saveResult() }
-        btnUseResult.setOnClickListener {
-            if (restoringBlocks()) return@setOnClickListener
-            if (mode != 0) {
-                val bmp = createResults.getOrNull(createIndex) ?: return@setOnClickListener
-                val copy = bmp.copy(Bitmap.Config.ARGB_8888, true)
-                switchMode(0)
-                clearResults()
-                clearCreateResults()
-                stylizeSource?.recycle()
-                stylizeSource = copy.copy(Bitmap.Config.ARGB_8888, false)
-                canvas.setImage(copy)
-                txtStatus.text = "Paint over the part you want to change."
-                updateUi()
-                return@setOnClickListener
-            }
-            canvas.result?.let {
-                val keep = it
-                results.filter { r -> r !== keep }.forEach { r -> r.recycle() }
-                results.clear(); resultSeeds.clear()
-                canvas.setImage(keep)
-                stylizeSource?.recycle()
-                stylizeSource = keep.copy(Bitmap.Config.ARGB_8888, false)
-                updateUi()
-                toast("Result is now the input image")
-            }
-        }
-        btnLastSeed.setOnClickListener {
-            val s = (if (mode != 0) createSeeds.getOrNull(createIndex) else resultSeeds.getOrNull(resultIndex)) ?: lastSeed
-            if (s >= 0) editSeed.setText(s.toString())
-        }
-        findViewById<Button>(R.id.btnChooseModel).setOnClickListener { pickModel() }
-        findViewById<Button>(R.id.btnDlRv6).setOnClickListener { if (!busy) onCheckpointDownloadOrSelect(ModelDownloader.checkpoints[0]) }
-        findViewById<Button>(R.id.btnDlRv51).setOnClickListener { if (!busy) onCheckpointDownloadOrSelect(ModelDownloader.checkpoints[1]) }
-        findViewById<Button>(R.id.btnDlDelib).setOnClickListener { if (!busy) onCheckpointDownloadOrSelect(ModelDownloader.checkpoints[2]) }
-        findViewById<Button>(R.id.btnDlLora).setOnClickListener { if (!busy) confirmDownloadSpec(ModelDownloader.lcmLora) }
-        findViewById<Button>(R.id.btnDlMotion).setOnClickListener { if (!busy) confirmDownloadSpec(ModelDownloader.motionModule) }
-        findViewById<Button>(R.id.btnDlDescribe).setOnClickListener { if (!busy) confirmDownloadDescribe() }
-        findViewById<Button>(R.id.btnDlTurnip).setOnClickListener { if (!busy) confirmDownloadSpec(ModelDownloader.turnipDriver) }
-        btnLoadModel.setOnClickListener { loadModel() }
-        findViewById<Button>(R.id.btnRestore).setOnClickListener { toggleRestore() }
-        findViewById<Button>(R.id.btnCheckpoints).setOnClickListener { if (!busy) showCheckpoints() }
-        findViewById<Button>(R.id.btnPresets).setOnClickListener { if (!busy) showPresets() }
-        findViewById<Button>(R.id.btnDescribe).setOnClickListener { if (!busy) startDescribe() }
-        findViewById<Button>(R.id.btnDescribeFiles).setOnClickListener {
-            if (busy) return@setOnClickListener
+        btnSave.setOnClickListener { saveCurrentResultManual() }
+        btnShare.setOnClickListener { shareCurrentResult() }
+        btnInfo.setOnClickListener { showCurrentResultInfo() }
+
+        btnDlChillout.setOnClickListener { confirmDownloadSpec(ModelDownloader.chilloutMix) }
+        btnLoadModel.setOnClickListener { loadSelectedModel(autoTriggered = false) }
+        btnPickLocalModel.setOnClickListener {
             val i = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
                 addCategory(Intent.CATEGORY_OPENABLE)
                 type = "*/*"
-                putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
             }
-            @Suppress("DEPRECATION")
-            startActivityForResult(i, REQ_DESCRIBE_FILES)
+            startActivityForResult(i, REQ_PICK_MODEL)
         }
-        findViewById<Button>(R.id.btnDescribeRemove).setOnClickListener {
-            if (busy) return@setOnClickListener
-            Describer.remove(this)
-            appendLog("Describe model files removed.")
-            updateUi()
-        }
-        findViewById<Button>(R.id.btnSavePreset).setOnClickListener { if (!busy) askSavePreset() }
-        findViewById<Button>(R.id.btnChooseLora).setOnClickListener { pickFile(REQ_LORA) }
-        findViewById<Button>(R.id.btnInstallDriver).setOnClickListener { if (!busy) pickFile(REQ_DRIVER) }
-        findViewById<Button>(R.id.btnRemoveDriver).setOnClickListener {
-            if (busy) return@setOnClickListener
+        btnDlLcm.setOnClickListener { confirmDownloadSpec(ModelDownloader.lcmLora) }
+        btnDlTurnip.setOnClickListener { confirmDownloadSpec(ModelDownloader.turnipDriver) }
+        btnRemoveTurnip.setOnClickListener {
             GpuDriver.remove(this)
-            updateUi()
-            appendLog("Custom GPU driver removed. Close and reopen the app to go back to the system driver.")
-        }
-        findViewById<Button>(R.id.btnClearLora).setOnClickListener {
-            if (busy || loraFile == null) return@setOnClickListener
-            val removedLcm = loraFile?.name?.contains("lcm", ignoreCase = true) == true
-            loraFile?.delete()
-            loraFile = null
-            savePrefs()
-            if (!removedLcm) {
-                appendLog("LoRA removed.")
-            } else if (isLcmSetup()) {
-                appendLog("LoRA removed. The loaded model is an LCM model, so keep LCM, about 6 steps and CFG 1.0.")
-            } else {
-                applyNormalSettings()
-                appendLog("LoRA removed. Settings switched to Euler a, 20 steps, CFG 7 for a normal model.")
-            }
+            prefs.edit().putBoolean("driverEnabled", true).apply()
+            customDriverActive = false
+            appendLog("Removed custom Turnip driver. Restart app to use system Vulkan driver.")
+            toast("Turnip driver removed")
             updateUi()
         }
-        findViewById<Button>(R.id.btnCopyLog).setOnClickListener {
-            val cm = getSystemService(ClipboardManager::class.java)
-            cm.setPrimaryClip(ClipData.newPlainText("StableAndroid log", logBuffer.toString()))
-            toast("Log copied")
-        }
-    }
 
-    private val btnLastSeed: Button get() = findViewById(R.id.btnLastSeed)
-
-    // ---------------------------------------------------------------- prefs
-
-    private fun restorePrefs() {
-        mode = prefs.getInt("mode", 0)
-        loadPromptsFor(mode)
-        editSteps.setText(prefs.getString("steps", "20"))
-        editCfg.setText(prefs.getString("cfg", "7"))
-        editSeed.setText(prefs.getString("seed", "-1"))
-        editImages.setText(prefs.getString("images", "1"))
-        editClipSkip.setText(prefs.getString("clipSkip", "-1"))
-        val cores = try { SdNative.physicalCores() } catch (t: Throwable) { 4 }
-        editThreads.setText(prefs.getString("threads", cores.coerceIn(1, 4).toString()))
-        spinSampler.setSelection(prefs.getInt("sampler", 0))
-        spinScheduler.setSelection(prefs.getInt("scheduler", 2))
-        spinSize.setSelection(prefs.getInt("size", 1))
-        spinArea.setSelection(prefs.getInt("area", 0))
-        spinWeights.setSelection(prefs.getInt("weights", 0))
-        spinCompute.setSelection(prefs.getInt("compute", 0))
-        chkGpuSafe.isChecked = prefs.getBoolean("gpuSafe", true)
-        findViewById<CheckBox>(R.id.chkGpuF32).apply {
-            isChecked = prefs.getBoolean("gpuF32", false)
-            setOnCheckedChangeListener { _, on ->
-                prefs.edit().putBoolean("gpuF32", on).apply()
-                toast("Close and reopen the app for this to take effect")
-            }
-        }
-        chkGpuSafe.setOnCheckedChangeListener { _, on ->
-            prefs.edit().putBoolean("gpuSafe", on).apply()
-            toast("Close and reopen the app for this to take effect")
-        }
-        spinStyle.setSelection(prefs.getInt("style", 0))
-        spinTxtSize.setSelection(prefs.getInt("txtSize", 0))
-        chkBlend.isChecked = prefs.getBoolean("blend", true)
-        findViewById<CheckBox>(R.id.chkColorMatch).isChecked = prefs.getBoolean("colorMatch", false)
-        // Looked up here, not inside apply{}: there findViewById would search inside the SeekBar.
-        val featherLabel: TextView = findViewById(R.id.txtFeather)
-        findViewById<SeekBar>(R.id.seekFeather).apply {
-            progress = prefs.getInt("feather", 16)
-            val label = featherLabel
-            fun show(p: Int) { label.text = "Edge feather: " + when { p < 5 -> "sharp"; p < 25 -> "normal"; p < 60 -> "soft"; else -> "very soft" } }
-            show(progress)
-            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-                override fun onProgressChanged(s: SeekBar, p: Int, fromUser: Boolean) = show(p)
-                override fun onStartTrackingTouch(s: SeekBar) {}
-                override fun onStopTrackingTouch(s: SeekBar) {}
-            })
-        }
-        chkFlash.isChecked = prefs.getBoolean("flash", true)
-        chkMmap.isChecked = prefs.getBoolean("mmap", false)
-        chkTiling.isChecked = prefs.getBoolean("tiling", true)
-        chkFastVae.isChecked = prefs.getBoolean("fastVae", false)
-        findViewById<CheckBox>(R.id.chkSharpen).isChecked = prefs.getBoolean("sharpen", false)
-        findViewById<CheckBox>(R.id.chkAutoSave).isChecked = prefs.getBoolean("autoSave", true)
-        editLoraStrength.setText(prefs.getString("loraStrength", "1.0"))
-        prefs.getString("loraPath", null)?.let { p ->
-            val f = File(p)
-            if (f.exists()) loraFile = f
-        }
-        turboEnabled = prefs.getBoolean("turboEnabled", false)
-        syncingTurbo = true; chkTurbo.isChecked = turboEnabled; syncingTurbo = false
-        prefs.getString("modelPath", null)?.let { p ->
-            val f = File(p)
-            if (f.exists()) modelFile = f
-        }
-        // One-time v11 tuning migration: disable muddy dress color-match & blurry TAESD,
-        // and upgrade existing 6-step Turbo setups to crisp 8-step CFG 1.6 512px.
-        if (!prefs.getBoolean("v11TuningApplied", false)) {
-            findViewById<CheckBox>(R.id.chkColorMatch).isChecked = false
-            chkFastVae.isChecked = false
-            if (turboEnabled && findLcmLoraFile() != null) {
-                editSteps.setText("8")
-                editCfg.setText("1.6")
-                editLoraStrength.setText("0.9")
-                spinSize.setSelection(sizes.indexOfFirst { it.value == 512 }.coerceAtLeast(0))
-            }
-            prefs.edit().putBoolean("v11TuningApplied", true).apply()
+        val envCheckChange: (View) -> Unit = {
             savePrefs()
+            toast("Restart the app for GPU environment setting changes to take effect")
         }
+        chkGpuSafe.setOnClickListener(envCheckChange)
+        chkGpuF32.setOnClickListener(envCheckChange)
+
+        btnCopyLog.setOnClickListener {
+            getSystemService(ClipboardManager::class.java)
+                .setPrimaryClip(ClipData.newPlainText("Dream Image Log", txtLog.text))
+            toast("Logs copied")
+        }
+        btnClearLog.setOnClickListener {
+            txtLog.text = ""
+            try { logFile.writeText("") } catch (_: Throwable) { }
+        }
+
+        val saveSpin = object : AdapterView.OnItemSelectedListener {
+            override fun onItemSelected(p: AdapterView<*>?, v: View?, pos: Int, id: Long) { savePrefs() }
+            override fun onNothingSelected(p: AdapterView<*>?) {}
+        }
+        spinImgSize.onItemSelectedListener = saveSpin
+        spinSampler.onItemSelectedListener = saveSpin
+        spinScheduler.onItemSelectedListener = saveSpin
+        spinCompute.onItemSelectedListener = saveSpin
+        spinWeights.onItemSelectedListener = saveSpin
     }
 
-    private fun savePrefs() {
-        prefs.edit()
-            .putString(promptKey(mode), editPrompt.text.toString())
-            .putString(negativeKey(mode), editNegative.text.toString())
-            .putString("steps", editSteps.text.toString())
-            .putString("cfg", editCfg.text.toString())
-            .putString(strengthKey(mode), editStrength.text.toString())
-            .putString("seed", editSeed.text.toString())
-            .putString("images", editImages.text.toString())
-            .putString("clipSkip", editClipSkip.text.toString())
-            .putString("threads", editThreads.text.toString())
-            .putInt("sampler", spinSampler.selectedItemPosition)
-            .putInt("scheduler", spinScheduler.selectedItemPosition)
-            .putInt("size", spinSize.selectedItemPosition)
-            .putInt("area", spinArea.selectedItemPosition)
-            .putInt("weights", spinWeights.selectedItemPosition)
-            .putInt("compute", spinCompute.selectedItemPosition)
-            .putInt("style", spinStyle.selectedItemPosition)
-            .putInt("txtSize", spinTxtSize.selectedItemPosition)
-            .putInt("mode", mode)
-            .putBoolean("blend", chkBlend.isChecked)
-            .putBoolean("colorMatch", findViewById<CheckBox>(R.id.chkColorMatch).isChecked)
-            .putInt("feather", findViewById<SeekBar>(R.id.seekFeather).progress)
-            .putBoolean("flash", chkFlash.isChecked)
-            .putBoolean("mmap", chkMmap.isChecked)
-            .putBoolean("tiling", chkTiling.isChecked)
-            .putBoolean("fastVae", chkFastVae.isChecked)
-            .putBoolean("sharpen", findViewById<CheckBox>(R.id.chkSharpen).isChecked)
-            .putBoolean("autoSave", findViewById<CheckBox>(R.id.chkAutoSave).isChecked)
-            .putString("modelPath", modelFile?.absolutePath)
-            .putString("loraPath", loraFile?.absolutePath)
-            .putString("loraStrength", editLoraStrength.text.toString())
-            .putBoolean("turboEnabled", turboEnabled)
-            .apply()
-    }
-
-    // ---------------------------------------------------------------- pickers
-
-    @Deprecated("Activity result API without AndroidX")
-    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
-        super.onActivityResult(requestCode, resultCode, data)
-        if (resultCode == RESULT_OK && requestCode == REQ_DESCRIBE_FILES && data != null) {
-            val uris = mutableListOf<Uri>()
-            data.clipData?.let { c -> for (i in 0 until c.itemCount) uris += c.getItemAt(i).uri }
-            if (uris.isEmpty()) data.data?.let { uris += it }
-            installDescribeFiles(uris)
-            return
-        }
-        val uri = data?.data
-        if (resultCode != RESULT_OK || uri == null) return
-        when (requestCode) {
-            REQ_DESCRIBE_IMAGE -> thread {
-                try {
-                    val bmp = ImageOps.load(contentResolver, uri, 1024)
-                    ui.post { runDescribe(bmp, recycleAfter = true) }
-                } catch (t: Throwable) { ui.post { toast("Couldn't open image: ${t.message}") } }
-            }
-            REQ_IMAGE -> openImage(uri)
-            REQ_STYLE_IMAGE -> openStylizeImage(uri)
-            REQ_MODEL -> importModel(uri)
-            REQ_LORA -> importLora(uri)
-            REQ_DRIVER -> installDriver(uri)
-            REQ_MOTION -> importMotion(uri)
-            REQ_RESTORE_EDITED -> {
-                pendingRestoreEdited = uri
-                toast("Now choose the original photo it was made from")
-                pickImage(REQ_RESTORE_ORIGINAL)
-            }
-            REQ_RESTORE_ORIGINAL -> {
-                val edited = pendingRestoreEdited
-                pendingRestoreEdited = null
-                if (edited != null) restoreFromFiles(edited, uri)
-            }
-            REQ_MODEL_FOLDER -> {
-                try {
-                    contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                } catch (_: Throwable) { }
-                prefs.edit().putString("modelFolder", uri.toString()).apply()
-                showCheckpoints()
-            }
-        }
-    }
-
-    private fun pickImage(req: Int) {
-        val i = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
-            addCategory(Intent.CATEGORY_OPENABLE)
-            type = "image/*"
-        }
-        @Suppress("DEPRECATION")
-        startActivityForResult(i, req)
-    }
-
-    private fun pickModel() = pickFile(REQ_MODEL)
-
-    private fun pickFile(req: Int) {
-        val i = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
-            addCategory(Intent.CATEGORY_OPENABLE)
-            type = "*/*"
-        }
-        @Suppress("DEPRECATION")
-        startActivityForResult(i, req)
-    }
-
-    private fun handleIncomingIntent(intent: Intent?) {
-        if (intent?.action != Intent.ACTION_SEND) return
-        val uri: Uri? = if (Build.VERSION.SDK_INT >= 33) {
-            intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
-        } else {
-            @Suppress("DEPRECATION") intent.getParcelableExtra(Intent.EXTRA_STREAM)
-        }
-        uri?.let {
-            if (mode == 2) switchMode(0)
-            if (mode == 3) { openStylizeImage(it); return }
-            if (mode == 1) openStylizeImage(it) else openImage(it)
-        }
-    }
-
-    private fun pickUnifiedImage() {
-        if (mode == 0) pickImage(REQ_IMAGE) else pickImage(REQ_STYLE_IMAGE)
-    }
-
-    private fun setUnifiedSourceBitmap(bmp: Bitmap, fromStylize: Boolean) {
-        if (canvas.restoring) {
-            canvas.finishRestore()?.recycle()
-            restoreOrigTemp?.recycle(); restoreOrigTemp = null
-        }
-        clearResults()
-        clearCreateResults()
-        val copyForStylize = bmp.copy(Bitmap.Config.ARGB_8888, false)
-        stylizeSource?.recycle()
-        stylizeSource = copyForStylize
-        canvas.setImage(bmp)
-        refreshStylizePreview()
-        txtStatus.text = if (mode == 1 || fromStylize && mode != 0)
-            "Photo ${bmp.width}×${bmp.height} ready. Enter prompt & tap Direct Edit."
-        else
-            "Photo ${bmp.width}×${bmp.height} ready. Paint mask over area to edit."
+    private fun showSettings(show: Boolean) {
+        screenSettings.visibility = if (show) View.VISIBLE else View.GONE
+        screenHome.visibility = if (show) View.GONE else View.VISIBLE
+        if (!show) savePrefs()
         updateUi()
     }
 
-    private val explicitBodySizeRegex = Regex(
-        """\b(slim|slimmer|lean|skinny|petite|thin|slender|toned|athletic|muscular|average|average\s+body|chubby|heavy|heavy-set|heavyset|thick|curvy|voluptuous|plump|bbw|plus[\s-]?size|full[\s-]?figured|fuller|stout|overweight|fat|obese|stocky|hour[\s-]?glass|pear[\s-]?shaped|wide\s+hips|big\s+hips|thick\s+thighs|heavy\s+thighs|slender\s+thighs|thin\s+legs|thick\s+legs|fat\s+thighs|narrow\s+waist|tiny\s+waist|thick\s+waist|big\s+belly|flat\s+belly|flat\s+stomach|muffin\s+top|lower\s+belly|pot\s+belly)\b""",
-        RegexOption.IGNORE_CASE
-    )
+    // --------------------------------------------------------- Model Load & Download
 
-    /**
-     * Rule requested by user:
-     * - If the user explicitly wrote body size keywords in the prompt, follow the prompt as-is.
-     * - If the prompt has NO explicit size keywords and a source photo exists, lock body build
-     *   to match the source photo's actual torso & limb proportions instead of drifting lean.
-     */
-    private fun applyBodySizeLogic(rawPrompt: String, hasSource: Boolean): String {
-        val clean = rawPrompt.trim()
-        if (!hasSource || clean.isEmpty()) return clean
-        if (explicitBodySizeRegex.containsMatchIn(clean)) return clean
-        return "$clean, same body build as source photo, matching torso and limb thickness, consistent natural body proportions"
-    }
-
-    private fun stripPoseWords(prompt: String, stripStanding: Boolean, stripSitting: Boolean): String {
-        var s = prompt
-        if (stripStanding) {
-            s = s.replace(Regex("""\bstanding(\s+pose)?\b""", RegexOption.IGNORE_CASE), "")
+    private fun confirmDownloadSpec(spec: ModelDownloader.Spec) {
+        if (busy) return
+        val useMirror = chkMirror.isChecked
+        val dir = if (spec.id.startsWith("turnip_")) File(filesDir, "tmp_dl") else ModelStore.dir(this, spec.folder)
+        val part = File(dir, "${spec.fileName}.part")
+        val resume = if (part.exists() && part.length() > 1024 * 1024) {
+            "\n• Resuming from ${ModelStore.gb(part.length())}"
+        } else ""
+        val sizeStr = if (spec.approxBytes >= 1_000_000_000L) {
+            ModelStore.gb(spec.approxBytes)
+        } else {
+            "${spec.approxBytes / (1024 * 1024)} MB"
         }
-        if (stripSitting) {
-            s = s.replace(Regex("""\b(sitting|seated)(\s+pose)?\b""", RegexOption.IGNORE_CASE), "")
-        }
-        return s.replace(Regex(""",\s*,"""), ",")
-            .replace(Regex("""^\s*,\s*|\s*,\s*$"""), "")
-            .replace(Regex("""\s{2,}"""), " ")
-            .trim()
-    }
-
-    private fun updatePromptForExpand(option: Int, currentPrompt: String): String {
-        val cur = currentPrompt.trim()
-        return when (option) {
-            0 -> {
-                // Full Body 100% Head-to-Foot (Standing)
-                val base = stripPoseWords(cur, stripStanding = false, stripSitting = true)
-                if (base.isEmpty()) {
-                    "head to foot full body portrait, standing pose, legs, knees, ankles, bare feet visible, matching skin tone and lighting, photorealistic"
-                } else base
-            }
-            1 -> {
-                // Sitting Pose
-                val base = stripPoseWords(cur, stripStanding = true, stripSitting = false)
-                when {
-                    base.isEmpty() ->
-                        "full body portrait, sitting pose, bent knees, thighs, calves, bare feet visible, relaxed posture, matching skin tone and lighting, photorealistic"
-                    !Regex("""\b(sit|sitting|seated)\b""", RegexOption.IGNORE_CASE).containsMatchIn(base) ->
-                        "sitting pose, bent knees, thighs and legs visible, $base"
-                    else -> base
-                }
-            }
-            2 -> {
-                // Pose Change (Lying / Sleeping / Legs Spread)
-                val base = stripPoseWords(cur, stripStanding = true, stripSitting = true)
-                when {
-                    base.isEmpty() ->
-                        "full body portrait, lying on bed, sleeping pose, legs spread wide, bare feet visible, matching skin tone and lighting, photorealistic"
-                    !Regex("""\b(lying|sleep|sleeping|reclining|spread)\b""", RegexOption.IGNORE_CASE).containsMatchIn(base) ->
-                        "lying pose, sleeping, legs spread, full body, $base"
-                    else -> base
-                }
-            }
-            3 -> {
-                // Bottom +60% Neutral (never force standing!)
-                if (cur.isEmpty()) {
-                    "full body portrait, matching body pose and proportions, legs, matching skin tone and lighting, photorealistic"
-                } else cur
-            }
-            else -> {
-                if (cur.isEmpty()) "natural framing, matching skin tone and lighting, photorealistic" else cur
-            }
-        }
-    }
-
-    private fun showExpandDialog() {
-        if ((canvas.image ?: stylizeSource) == null) { toast("Upload a Source Image first"); return }
-        val options = arrayOf(
-            "Full Body 100% · Head-to-Foot (+110% ↓, +20% sides)",
-            "Sitting Pose · Full Body (+65% ↓, +35% sides)",
-            "Pose Change · Lying / Sleeping / Legs Spread (Wide)",
-            "Expand Bottom +60% (Neutral · Keeps Sitting/Heavy)",
-            "Zoom Out All Sides +30%",
-        )
-        var chosen = 0
-        android.app.AlertDialog.Builder(this)
-            .setTitle("Expand Canvas / Pose (Outpaint)")
-            .setSingleChoiceItems(options, 0) { _, which -> chosen = which }
-            .setPositiveButton("Expand Now") { _, _ -> expandCanvas(chosen) }
+        AlertDialog.Builder(this)
+            .setTitle("Download ${spec.title}")
+            .setMessage(
+                "Download ${spec.title} (~$sizeStr)?\n\n" +
+                "• ${spec.subtitle}\n" +
+                "• Runs 100% offline on device after download$resume"
+            )
+            .setPositiveButton("Download") { _, _ -> startSpecDownload(spec, useMirror) }
             .setNegativeButton("Cancel", null)
             .show()
     }
 
-    private fun expandCanvas(option: Int) {
-        val rawSrc = canvas.image ?: stylizeSource ?: return
-        if (canvas.restoring) {
-            canvas.finishRestore()?.recycle()
-            restoreOrigTemp?.recycle(); restoreOrigTemp = null
-        }
-        clearResults()
-        clearCreateResults()
-
-        val rawW = rawSrc.width
-        val rawH = rawSrc.height
-        val targetPadT = when (option) {
-            0, 1 -> (rawH * 0.05f).toInt().coerceAtLeast(12)
-            2 -> (rawH * 0.35f).toInt().coerceAtLeast(48)
-            4 -> (rawH * 0.30f).toInt().coerceAtLeast(32)
-            else -> 0
-        }
-        val targetPadB = when (option) {
-            0 -> (rawH * 1.10f).toInt().coerceAtLeast(96)
-            1 -> (rawH * 0.65f).toInt().coerceAtLeast(72)
-            2 -> (rawH * 0.85f).toInt().coerceAtLeast(84)
-            3 -> (rawH * 0.60f).toInt().coerceAtLeast(64)
-            else -> (rawH * 0.30f).toInt().coerceAtLeast(32)
-        }
-        val estH = rawH + targetPadT + targetPadB
-        val minPadSide = when (option) {
-            0 -> (rawW * 0.20f).toInt().coerceAtLeast(24)
-            1 -> (rawW * 0.35f).toInt().coerceAtLeast(40)
-            2 -> (rawW * 0.55f).toInt().coerceAtLeast(56)
-            3 -> (rawW * 0.15f).toInt().coerceAtLeast(20)
-            else -> (rawW * 0.30f).toInt().coerceAtLeast(32)
-        }
-        // Guarantee enough horizontal canvas width so Sitting/Spread/Heavy bodies aren't squeezed into vertical skinny legs
-        val minRatioWH = when (option) {
-            0 -> 0.52f
-            1 -> 0.72f
-            2 -> 0.92f
-            3 -> 0.55f
-            else -> 0f
-        }
-        val minWidthNeeded = (estH * minRatioWH).toInt()
-        val extraSide = maxOf(0, (minWidthNeeded - (rawW + 2 * minPadSide)) / 2)
-        val targetPadL = minPadSide + extraSide
-        val targetPadR = targetPadL
-
-        val estW = rawW + targetPadL + targetPadR
-        val maxSide = 1280f
-        val down = if (maxOf(estW, estH) > maxSide) maxSide / maxOf(estW, estH) else 1f
-        val srcW = maxOf(64, (rawW * down).toInt())
-        val srcH = maxOf(64, (rawH * down).toInt())
-        val padL = (targetPadL * down).toInt()
-        val padR = (targetPadR * down).toInt()
-        val padT = (targetPadT * down).toInt()
-        val padB = maxOf(32, (targetPadB * down).toInt())
-        val newW = srcW + padL + padR
-        val newH = srcH + padT + padB
-
-        val scaledSrc = if (srcW == rawW && srcH == rawH) rawSrc else Bitmap.createScaledBitmap(rawSrc, srcW, srcH, true)
-        val expanded = Bitmap.createBitmap(newW, newH, Bitmap.Config.ARGB_8888)
-        val c = android.graphics.Canvas(expanded)
-
-        // Smooth ambient lighting backdrop without sharp vertical garment/hip mirroring
-        // (sharp mirrored vertical lines previously tricked SD into drawing upright standing legs)
-        val tinyAmbient = Bitmap.createScaledBitmap(scaledSrc, 12, 12, true)
-        val ambientPaint = Paint(Paint.FILTER_BITMAP_FLAG)
-        c.drawBitmap(tinyAmbient, null, android.graphics.Rect(0, 0, newW, newH), ambientPaint)
-        tinyAmbient.recycle()
-
-        // Gentle atmospheric veil on padded canvas margins for clean blending
-        val veil = Paint().apply { color = Color.argb(65, 18, 16, 22) }
-        c.drawRect(0f, 0f, newW.toFloat(), newH.toFloat(), veil)
-
-        // Draw original photo crisply in place
-        c.drawBitmap(scaledSrc, padL.toFloat(), padT.toFloat(), null)
-        if (scaledSrc !== rawSrc) scaledSrc.recycle()
-
-        // Build ALPHA_8 mask covering all padded areas + ~4% overlap into original edge for seamless blend
-        val maskBmp = Bitmap.createBitmap(newW, newH, Bitmap.Config.ALPHA_8)
-        val mc = android.graphics.Canvas(maskBmp)
-        val mp = Paint().apply { color = Color.WHITE }
-        val overlap = maxOf(16, (minOf(srcW, srcH) * 0.04f).toInt())
-        if (padB > 0) mc.drawRect(0f, (padT + srcH - overlap).toFloat(), newW.toFloat(), newH.toFloat(), mp)
-        if (padT > 0) mc.drawRect(0f, 0f, newW.toFloat(), (padT + overlap).toFloat(), mp)
-        if (padL > 0) mc.drawRect(0f, 0f, (padL + overlap).toFloat(), newH.toFloat(), mp)
-        if (padR > 0) mc.drawRect((padL + srcW - overlap).toFloat(), 0f, newW.toFloat(), newH.toFloat(), mp)
-
-        val copyForStylize = expanded.copy(Bitmap.Config.ARGB_8888, false)
-        stylizeSource?.recycle()
-        stylizeSource = copyForStylize
-        canvas.setImageWithMask(expanded, maskBmp)
-        maskBmp.recycle()
-
-        // Auto-tune for seamless Outpainting
-        spinArea.setSelection(1) // Whole image so model sees full body proportions & face
-        editStrength.setText(if (option == 2 && mode == 1) "0.82" else "1.0")
-        updateDenoiseButtons()
-        findViewById<SeekBar>(R.id.seekFeather).progress = 26
-        val updatedPrompt = updatePromptForExpand(option, editPrompt.text.toString())
-        if (updatedPrompt != editPrompt.text.toString().trim()) {
-            editPrompt.setText(updatedPrompt)
-            renderPromptChips()
-        }
-        savePrefs()
-        refreshStylizePreview()
-        val label = when (option) {
-            0 -> "Head-to-Foot 100%"
-            1 -> "Sitting Full Body"
-            2 -> "Wide Pose Change"
-            3 -> "Bottom +60% Neutral"
-            else -> "All Sides +30%"
-        }
-        txtStatus.text = if (mode == 1) {
-            "Expanded ($label · ${newW}×${newH}) · Tap Direct Edit"
-        } else {
-            "Expanded ($label · ${newW}×${newH}) · Area: Whole image · Tap Inpaint"
-        }
-        appendLog("Outpaint expand applied: $label (${rawW}×${rawH} → ${newW}×${newH}), Area=Whole image")
-        toast("Expanded $label!")
-        updateUi()
-
-        if (option == 2 && mode == 0) {
-            android.app.AlertDialog.Builder(this)
-                .setTitle("Switch to Direct Edit for Pose Change?")
-                .setMessage(
-                    "In Mask Inpaint, the unmasked upper body stays upright in place.\n\n" +
-                    "To change a half-body portrait into Lying / Sleeping / Legs Spread, switch to Direct Edit (Denoise 0.82) so the whole body can re-pose on the wide canvas."
-                )
-                .setPositiveButton("Switch to Direct Edit (0.82)") { _, _ ->
-                    switchMode(1)
-                    editStrength.setText("0.82")
-                    updateDenoiseButtons()
-                    savePrefs()
-                    txtStatus.text = "Wide Pose canvas ready in Direct Edit (Denoise 0.82) · Tap Direct Edit"
-                }
-                .setNegativeButton("Keep Mask Inpaint", null)
-                .show()
-        }
-    }
-
-    private fun openStylizeImage(uri: Uri) {
-        thread {
-            try {
-                val bmp = ImageOps.load(contentResolver, uri)
-                ui.post { setUnifiedSourceBitmap(bmp, fromStylize = true) }
-            } catch (t: Throwable) {
-                ui.post { toast("Couldn't open image: ${t.message}") }
-            }
-        }
-    }
-
-    private fun clearCreateResults() {
-        canvas.preview = null
-        createResults.forEach { it.recycle() }
-        createResults.clear(); createSeeds.clear(); createIndex = 0
-    }
-
-    /** Stylize tab: show the current result (hold to see the photo), or the photo itself. */
-    private fun refreshStylizePreview() {
-        if (mode == 0) return
-        val res = createResults.getOrNull(createIndex)
-        val src = if (mode == 1 || mode == 3) (stylizeSource ?: canvas.image) else null
-        canvas.preview = res ?: src
-        canvas.previewOriginal = if (res != null) src else null
-    }
-
-    private fun openImage(uri: Uri) {
-        thread {
-            try {
-                val bmp = ImageOps.load(contentResolver, uri)
-                ui.post { setUnifiedSourceBitmap(bmp, fromStylize = false) }
-            } catch (t: Throwable) {
-                ui.post { toast("Couldn't open image: ${t.message}") }
-            }
-        }
-    }
-
-    // ---------------------------------------------------------------- model
-
-    private fun importModel(uri: Uri) {
+    private fun startSpecDownload(spec: ModelDownloader.Spec, useMirror: Boolean) {
         if (busy) return
-        val (name, size) = ModelStore.queryName(this, uri)
-        appendLog("Chosen: $name" + if (size > 0) " (${ModelStore.gb(size)})" else "")
-        setBusy(true, "Copying $name into app storage…")
+        val token = ++downloadToken
+        downloading = true
+        setBusy(true, "Connecting: ${spec.title}…")
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        thread(name = "sd-import") {
+        WorkService.start(this, "Downloading ${spec.title}…")
+        appendLog("Downloading ${spec.fileName}…")
+        thread(name = "dream-dl") {
             try {
-                // Release the old model before deleting its file.
-                SdNative.freeModel()
-                ui.post { loadedModelName = null }
-                val file = ModelStore.import(this, uri, "models", keepOthers = true) { copied, total ->
+                val targetDir = if (spec.id.startsWith("turnip_")) File(filesDir, "tmp_dl") else null
+                val clearOther = spec.folder == "loras" || spec.folder == "models"
+                val file = ModelDownloader.downloadSpec(this, spec, useMirror, targetDir, clearOther) { done, total ->
+                    ui.post { updateDownloadProgressUi(token, spec.title, done, total) }
+                }
+                if (spec.id.startsWith("turnip_")) {
+                    val info = GpuDriver.install(this, Uri.fromFile(file))
+                    file.delete()
                     ui.post {
-                        if (total > 0) {
-                            progress.isIndeterminate = false
-                            progress.max = 1000
-                            progress.progress = (copied * 1000 / total).toInt()
-                            txtStatus.text = "Copying model… ${ModelStore.gb(copied)} / ${ModelStore.gb(total)}"
-                        } else {
-                            txtStatus.text = "Copying model… ${ModelStore.gb(copied)}"
-                        }
+                        downloadToken++
+                        downloading = false
+                        window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                        prefs.edit().putBoolean("driverEnabled", true).apply()
+                        WorkService.finish(this, "Turnip GPU driver ready", false)
+                        setBusy(false, "Turnip GPU driver installed: ${info.name}")
+                        appendLog("Turnip driver installed: ${info.name}. Restart app to activate.")
+                        toast("Driver installed! Restart app to activate.")
+                    }
+                    return@thread
+                }
+                ui.post {
+                    downloadToken++
+                    downloading = false
+                    window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                    WorkService.finish(this, "${spec.title} downloaded", true)
+                    discoverLocalModels()
+                    if (spec.folder == "loras") {
+                        enableTurboSettings()
+                        setBusy(false, "LCM LoRA ready · Turbo ON (8 steps)")
+                        appendLog("LCM LoRA ready: ${file.name}")
+                        toast("LCM LoRA downloaded! Turbo ON (8 steps)")
+                    } else {
+                        savePrefs()
+                        setBusy(false, "ChilloutMix downloaded · Loading…")
+                        appendLog("ChilloutMix ready: ${file.name} (${ModelStore.gb(file.length())})")
+                        loadSelectedModel(autoTriggered = true)
                     }
                 }
-                ui.post {
-                    modelFile = file
-                    savePrefs()
-                    window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-                    setBusy(false, "Model copied")
-                    loadModel()
-                }
             } catch (t: Throwable) {
                 ui.post {
+                    downloadToken++
+                    downloading = false
                     window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-                    setBusy(false, "Copy failed: ${t.message}")
+                    WorkService.finish(this, "Download stopped", false)
+                    val msg = t.message ?: "Download failed"
+                    setBusy(false, msg)
+                    appendLog("Download error (${spec.fileName}): $msg")
+                    if (t is InterruptedException) {
+                        toast(msg)
+                    } else if (!isFinishing && !isDestroyed) {
+                        AlertDialog.Builder(this)
+                            .setTitle("Download Failed")
+                            .setMessage("$msg\n\nPartial progress is saved (.part), so Retry will resume.")
+                            .setPositiveButton("Retry") { _, _ -> startSpecDownload(spec, useMirror) }
+                            .setNegativeButton("Close", null)
+                            .show()
+                    }
                 }
             }
         }
     }
 
-    private fun importLora(uri: Uri) {
+    private fun updateDownloadProgressUi(token: Long, label: String, done: Long, total: Long) {
+        if (token != downloadToken || !downloading) return
+        val pct = if (total > 0) ((done * 1000L) / total).toInt().coerceIn(0, 1000) else 0
+        progress.isIndeterminate = total <= 0
+        progressSettings.isIndeterminate = total <= 0
+        if (total > 0) {
+            progress.max = 1000
+            progress.progress = pct
+            progressSettings.max = 1000
+            progressSettings.progress = pct
+        }
+        val sizeStr = if (total >= 500L * 1024 * 1024) {
+            "${ModelStore.gb(done)} / ${ModelStore.gb(total)}"
+        } else {
+            "${done / (1024 * 1024)} MB / ${maxOf(1L, total / (1024 * 1024))} MB"
+        }
+        val msg = if (done <= 0L) "Connecting: $label…" else "$label: $sizeStr"
+        txtStatus.text = msg
+        txtSettingsStatus.text = msg
+        WorkService.update(this, msg, pct, 1000)
+    }
+
+    private fun importLocalModel(uri: Uri) {
         if (busy) return
-        val (name, size) = ModelStore.queryName(this, uri)
-        if (size > 1024L * 1024 * 1024) {
-            toast("That file is over 1 GB, so it looks like a full model, not a LoRA")
+        setBusy(true, "Copying local .safetensors model…")
+        thread(name = "dream-import") {
+            try {
+                val f = ModelStore.import(this, uri, folder = "models", keepOthers = false) { done, total ->
+                    ui.post {
+                        val msg = if (total > 0) "Copying: ${ModelStore.gb(done)} / ${ModelStore.gb(total)}" else "Copying model…"
+                        txtStatus.text = msg
+                        txtSettingsStatus.text = msg
+                    }
+                }
+                ModelStore.checkFile(f)?.let { throw IllegalStateException(it) }
+                ui.post {
+                    modelFile = f
+                    setBusy(false, "Imported ${f.name} · Loading…")
+                    appendLog("Imported local model: ${f.name} (${ModelStore.gb(f.length())})")
+                    loadSelectedModel(autoTriggered = true)
+                }
+            } catch (t: Throwable) {
+                ui.post {
+                    setBusy(false, t.message ?: "Import failed")
+                    appendLog("Import error: ${t.message}")
+                    toast(t.message ?: "Import failed")
+                }
+            }
+        }
+    }
+
+    private fun loadSelectedModel(autoTriggered: Boolean, thenGenerate: Boolean = false) {
+        val file = modelFile ?: run {
+            if (!autoTriggered) confirmDownloadSpec(ModelDownloader.chilloutMix)
             return
         }
-        setBusy(true, "Copying LoRA $name…")
-        thread(name = "sd-lora-import") {
-            try {
-                val file = ModelStore.import(this, uri, "loras") { _, _ -> }
-                ModelStore.checkFile(file)?.let { file.delete(); throw IllegalStateException(it) }
-                ui.post {
-                    loraFile = file
-                    appendLog("LoRA: ${file.name} (${file.length() / (1024 * 1024)} MB). It is applied on the next run.")
-                    if (file.name.contains("lcm", ignoreCase = true)) {
-                        spinSampler.setSelection(samplers.indexOfFirst { it.label == "LCM" })
-                        spinScheduler.setSelection(0)
-                        editSteps.setText("6")
-                        editCfg.setText("1.0")
-                        appendLog("LCM LoRA detected: set sampler LCM, 6 steps, CFG 1.0.")
-                    } else {
-                        appendLog("If this is an LCM LoRA, set Sampler to LCM, Steps to 6 and CFG to 1.0 yourself " +
-                            "(the file name doesn't say, so the settings were left alone).")
-                    }
-                    savePrefs()
-                    setBusy(false, "LoRA ready")
-                }
-            } catch (t: Throwable) {
-                ui.post { setBusy(false, "LoRA failed: ${t.message}") }
-            }
-        }
-    }
-
-    private fun installDriver(uri: Uri) {
-        thread {
-            try {
-                val info = GpuDriver.install(this, uri)
-                prefs.edit().putBoolean("driverEnabled", true).apply()
-                ui.post {
-                    appendLog("Installed GPU driver: ${info.name}. Close and reopen the app, then choose " +
-                        "Run on: GPU (Vulkan) and tap Load.")
-                    toast("Driver installed. Close and reopen the app to use it.")
-                    updateUi()
-                }
-            } catch (t: Throwable) {
-                ui.post { appendLog("E Driver install failed: ${t.message}"); toast("Driver install failed: ${t.message}") }
-            }
-        }
-    }
-
-    private fun loraStrength() = (editLoraStrength.text.toString().toFloatOrNull() ?: 1f).coerceIn(-2f, 2f)
-
-    private fun loadModel() {
-        val file = modelFile ?: run { toast("Choose a model file first"); return }
         if (busy) return
-        val threads = editThreads.text.toString().toIntOrNull() ?: 4
+        savePrefs()
+        val threads = editThreads.text.toString().toIntOrNull()?.coerceIn(1, 8) ?: defaultThreads
         val wtype = (spinWeights.selectedItem as Choice).value
         val flash = chkFlash.isChecked
         val mmap = chkMmap.isChecked
         val computeMode = (spinCompute.selectedItem as Choice).value
         val fastVae = chkFastVae.isChecked
-        val videoTabAtLoad = mode == 3
-        if (videoTabAtLoad && motionFile() == null) toast("No motion module chosen yet, so video won't work until you add one")
-        // ggml looks at the GPU while loading even for CPU runs, so a custom driver counts as "in use".
         val wantGpu = computeMode != 0
-        if (customDriverActive) markGpuInFlight(true)
+        if (customDriverActive || wantGpu) markGpuInFlight(true)
+
         val name = file.name
-        setBusy(true, if (wantGpu) "Loading $name on the GPU…" else "Loading $name…")
+        setBusy(true, if (wantGpu) "Loading ChilloutMix on GPU…" else "Loading ChilloutMix on CPU…")
+        WorkService.start(this, "Loading ChilloutMix…")
         val started = System.currentTimeMillis()
-        thread(name = "sd-load") {
+        thread(name = "dream-load") {
             try {
                 ModelStore.checkFile(file)?.let { throw IllegalStateException(it) }
                 SdNative.freeModel()
                 var backend = "cpu"
                 var gpuName = ""
                 if (wantGpu) {
-                    markGpuInFlight(true)
                     val devices = SdNative.listDevices().lines().filter { it.isNotBlank() }
                     ui.post { appendLog("Devices:\n" + devices.joinToString("\n") { "  " + it.replace('\t', ' ') }) }
                     val vk = devices.firstOrNull { it.startsWith("vulkan", ignoreCase = true) }
@@ -1233,1620 +775,492 @@ class MainActivity : Activity() {
                         }
                         gpuName = vk.substringAfter('\t', "")
                     } else {
-                        ui.post { appendLog("No usable Vulkan GPU found. Using the CPU instead.") }
+                        ui.post { appendLog("No Vulkan GPU found. Falling back to CPU.") }
                     }
                 }
                 val taesd = if (fastVae) taesdFile()?.absolutePath else null
-                if (fastVae && taesd == null) ui.post { appendLog("Fast VAE file missing from this build; using the normal VAE.") }
-                // The motion module costs memory, so it is only loaded when Load is tapped on the Video tab.
-                val motion = if (videoTabAtLoad) motionFile()?.absolutePath else null
-                val version = SdNative.loadModel(file.absolutePath, null, threads, wtype, flash, mmap, backend, taesd, motion)
-                loadedWithMotion = motion != null
-                loadedWithTae = taesd != null
-                loadedIsInpaint = version.contains("Inpaint", ignoreCase = true)
+                val version = SdNative.loadModel(file.absolutePath, null, threads, wtype, flash, mmap, backend, taesd, null)
                 markGpuInFlight(false)
                 loadedBackend = backend
-                val secs = (System.currentTimeMillis() - started) / 1000
+                loadedWithTae = taesd != null
+                val secs = ((System.currentTimeMillis() - started) / 1000L).toInt()
                 ui.post {
                     loadedModelName = name
+                    WorkService.finish(this, "ChilloutMix loaded", false)
                     val where = if (backend == "cpu") "CPU" else "GPU ${gpuName.ifEmpty { backend }}"
-                    setBusy(false, "Loaded $version on $where in ${secs}s" + if (loadedWithTae) " · fast VAE" else "")
-                    if (name.contains("lcm", ignoreCase = true) && prefs.getString("autoTuned", null) != name) {
-                        prefs.edit().putString("autoTuned", name).apply()
-                        spinSampler.setSelection(samplers.indexOfFirst { it.label == "LCM" })
-                        spinScheduler.setSelection(0)
-                        editSteps.setText("6")
-                        editCfg.setText("1.5")
-                        appendLog("LCM model detected: set sampler LCM, 6 steps, CFG 1.5 (LCM models need 4–8 steps and CFG 1–2).")
-                    }
-                    if (!version.contains("Inpaint", ignoreCase = true)) {
-                        appendLog("Note: \"$version\" isn't an inpainting model. It will still repaint the " +
-                            "masked area, but an SD 1.5 *inpainting* checkpoint blends far better (use Denoise ~0.6–0.8).")
-                        if (mode == 0) editStrength.setText("0.75")
-                        else prefs.edit().putString(strengthKey(0), "0.75").apply()
-                    }
-                    updateUi()
+                    setBusy(false, "ChilloutMix Ready ($where · ${secs}s)")
+                    appendLog("Loaded $version ($name) on $where in ${secs}s" + if (loadedWithTae) " · Fast VAE" else "")
+                    if (thenGenerate) startGeneration()
                 }
             } catch (t: Throwable) {
                 markGpuInFlight(false)
                 ui.post {
                     loadedModelName = null
-                    appendLog("E ${t.message}")
-                    setBusy(false, "Load failed: ${t.message}")
-                    updateUi()
+                    WorkService.finish(this, "Model load failed", false)
+                    val err = t.message ?: "Load failed"
+                    setBusy(false, err)
+                    appendLog("Load error: $err")
+                    if (loadedBackend != "cpu") gpuFailureHint()
+                    toast(err)
                 }
             }
         }
     }
 
-    // ---------------------------------------------------------------- generate
+    // --------------------------------------------------------- Turbo Mode (LCM LoRA)
 
-    // ---------------------------------------------------------------- checkpoint list
-
-    private fun modelFolder(): Uri? = prefs.getString("modelFolder", null)?.let { Uri.parse(it) }
-
-    private fun chooseModelFolder() {
-        val i = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
-        }
-        @Suppress("DEPRECATION")
-        startActivityForResult(i, REQ_MODEL_FOLDER)
-    }
-
-    /** Lists checkpoints in the chosen folder plus the app's own copies; tap one to load it. */
-    private fun showCheckpoints() {
-        val folder = modelFolder()
-        thread {
-            val entries = ModelStore.listCheckpoints(this, folder)
-            ui.post {
-                val labels = entries.map { e ->
-                    val state = when {
-                        e.local != null && e.local.name == loadedModelName -> "loaded"
-                        e.local != null -> "ready"
-                        else -> "needs copying first"
-                    }
-                    "${e.name}\n${ModelStore.gb(e.size)} · $state"
-                }
-                val b = android.app.AlertDialog.Builder(this)
-                    .setTitle(if (folder == null) "Checkpoints (no folder chosen)" else "Checkpoints")
-                    .setPositiveButton("Choose folder") { _, _ -> chooseModelFolder() }
-                    .setNegativeButton("Close", null)
-                if (entries.isEmpty()) {
-                    b.setMessage(if (folder == null) "Choose the folder where you keep your .safetensors checkpoints."
-                        else "No checkpoints found directly in that folder (files under 900 MB and sub-folders are ignored).")
-                } else {
-                    b.setItems(labels.toTypedArray()) { _, i ->
-                        val e = entries[i]
-                        when {
-                            e.local != null -> { modelFile = e.local; savePrefs(); updateUi(); loadModel() }
-                            e.uri != null -> importModel(e.uri)
-                        }
-                    }
-                    if (ModelStore.library(this).isNotEmpty()) b.setNeutralButton("Delete a copy") { _, _ -> showDeleteCopies() }
-                }
-                b.show()
+    private fun toggleTurbo() {
+        if (busy) return
+        discoverLocalModels()
+        if (!turboEnabled) {
+            if (loraFile == null) {
+                confirmDownloadSpec(ModelDownloader.lcmLora)
+                return
             }
+            enableTurboSettings()
+            toast("Turbo ON (8 steps · LCM)")
+        } else {
+            turboEnabled = false
+            spinSampler.setSelection(prefs.getInt("preTurboSampler", 2).coerceIn(0, samplers.lastIndex))
+            spinScheduler.setSelection(prefs.getInt("preTurboScheduler", 2).coerceIn(0, schedulers.lastIndex))
+            editSteps.setText(prefs.getString("preTurboSteps", "20"))
+            editCfg.setText(prefs.getString("preTurboCfg", "7.0"))
+            savePrefs()
+            updateUi()
+            toast("Turbo OFF (Quality mode restored)")
         }
     }
 
-    private fun showDeleteCopies() {
-        val copies = ModelStore.library(this)
-        val labels = copies.map { "${it.name}\n${ModelStore.gb(it.length())}" + if (it.name == loadedModelName) " · loaded" else "" }
-        android.app.AlertDialog.Builder(this)
-            .setTitle("Delete which copy from the app?")
-            .setItems(labels.toTypedArray()) { _, i ->
-                val f = copies[i]
-                if (f.name == loadedModelName) {
-                    SdNative.freeModel()
-                    loadedModelName = null
-                }
-                if (modelFile?.absolutePath == f.absolutePath) modelFile = null
-                f.delete()
-                savePrefs()
-                appendLog("Deleted the app's copy of ${f.name}. Your original file is untouched.")
-                updateUi()
-            }
-            .setNegativeButton("Cancel", null)
-            .show()
-    }
-
-    // ---------------------------------------------------------------- describe (Florence-2)
-
-    private fun installDescribeFiles(uris: List<Uri>) {
-        if (uris.isEmpty() || busy) return
-        setBusy(true, "Copying describe files…")
-        thread(name = "describe-install") {
-            val msg = try { Describer.install(this, uris) } catch (t: Throwable) { "E Describe files: ${t.message}" }
-            ui.post { appendLog(msg); setBusy(false, msg.take(80)); toast(msg) }
+    private fun enableTurboSettings() {
+        if (!turboEnabled) {
+            prefs.edit()
+                .putInt("preTurboSampler", spinSampler.selectedItemPosition)
+                .putInt("preTurboScheduler", spinScheduler.selectedItemPosition)
+                .putString("preTurboSteps", editSteps.text.toString())
+                .putString("preTurboCfg", editCfg.text.toString())
+                .apply()
         }
+        turboEnabled = true
+        val lcmIdx = samplers.indexOfFirst { it.label == "LCM" }
+        val lcmSched = schedulers.indexOfFirst { it.label == "LCM" }
+        if (lcmIdx >= 0) spinSampler.setSelection(lcmIdx)
+        if (lcmSched >= 0) spinScheduler.setSelection(lcmSched)
+        editSteps.setText("8")
+        editCfg.setText("1.6")
+        savePrefs()
+        updateUi()
     }
 
-    private var describeDetail = 1
+    // --------------------------------------------------------- Image Generation (Text -> Image ONLY)
 
-    private fun startDescribe() {
-        if (!Describer.installed(this)) {
-            toast("Add the describe model first: Model section → Choose describe files")
-            appendLog("Describe needs 4 Florence-2 files (vision_encoder, embed_tokens, encoder_model, decoder_model). " +
-                "Still needed: ${Describer.missing(this).joinToString()}")
+    private fun startGeneration() {
+        if (busy) return
+        hideKeyboard()
+        discoverLocalModels()
+        if (modelFile == null) {
+            confirmDownloadSpec(ModelDownloader.chilloutMix)
             return
         }
-        android.app.AlertDialog.Builder(this)
-            .setTitle("How much detail?")
-            .setItems(arrayOf("Short", "Detailed", "Very detailed (paragraph)")) { _, which ->
-                describeDetail = which
-                val src = when (mode) { 0 -> canvas.image; 1, 3 -> stylizeSource; else -> null }
-                if (src != null) runDescribe(src, recycleAfter = false)
-                else {
-                    val i = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
-                        addCategory(Intent.CATEGORY_OPENABLE)
-                        type = "image/*"
-                    }
-                    @Suppress("DEPRECATION")
-                    startActivityForResult(i, REQ_DESCRIBE_IMAGE)
-                }
-            }
-            .setNegativeButton("Cancel", null)
-            .show()
-    }
+        if (!SdNative.isLoaded()) {
+            loadSelectedModel(autoTriggered = false, thenGenerate = true)
+            return
+        }
 
-    private fun runDescribe(image: Bitmap, recycleAfter: Boolean) {
-        if (busy) return
-        val threads = editThreads.text.toString().toIntOrNull() ?: 4
-        val detail = describeDetail
-        // Work on a small private copy so the source can't change underneath us.
-        val scale = 768f / maxOf(image.width, image.height)
-        val copy = Bitmap.createScaledBitmap(image, maxOf(1, (image.width * scale).toInt()),
-            maxOf(1, (image.height * scale).toInt()), true).let {
-                if (it === image) image.copy(Bitmap.Config.ARGB_8888, false) else it
-            }
-        if (recycleAfter) image.recycle()
-        setBusy(true, "Describing…")
+        val prompt = editPrompt.text.toString().trim()
+        if (prompt.isEmpty()) {
+            toast("Prompt எழுதுங்கள் அல்லது மேலே உள்ள தமிழ் chips-ஐத் தட்டவும்")
+            editPrompt.requestFocus()
+            return
+        }
+
+        savePrefs()
+        requestNotificationPermissionIfNeeded()
+
+        val negative = editNegative.text.toString().trim()
+        val sz = spinImgSize.selectedItem as SizeChoice
+        val steps = (editSteps.text.toString().toIntOrNull() ?: 20).coerceIn(1, 80)
+        val cfg = (editCfg.text.toString().toFloatOrNull() ?: 7.0f).coerceIn(1.0f, 20.0f)
+        val batch = (editImages.text.toString().toIntOrNull() ?: 1).coerceIn(1, 8)
+        val rawSeed = editSeed.text.toString().trim().toLongOrNull() ?: -1L
+        val baseSeed = if (rawSeed < 0) Random.nextLong(1L, Int.MAX_VALUE.toLong()) else rawSeed
+        val sampler = spinSampler.selectedItem as Choice
+        val scheduler = spinScheduler.selectedItem as Choice
+        val clipSkip = (editClipSkip.text.toString().toIntOrNull() ?: 2).coerceIn(-1, 12)
+        val lora = if (turboEnabled) loraFile?.absolutePath else null
+        val loraStr = (editLoraStrength.text.toString().toFloatOrNull() ?: 0.9f).coerceIn(0f, 2f)
+        val autoSave = chkAutoSave.isChecked
+
+        generating = true
+        cancelled = false
+        lastStage = ""
+        if (loadedBackend != "cpu") markGpuInFlight(true)
+        setBusy(true, "Generating ${sz.width}×${sz.height} (${steps} steps)…")
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        WorkService.start(this, "Generating ChilloutMix image…")
         val started = System.currentTimeMillis()
-        thread(name = "describe") {
+        appendLog("Generate ${sz.width}×${sz.height} · ${steps} steps · CFG $cfg · ${sampler.label} · seed $baseSeed")
+
+        thread(name = "dream-gen") {
             try {
-                val text = Describer.describe(this, copy, detail, threads) { stage -> ui.post { txtStatus.text = stage } }
-                val secs = (System.currentTimeMillis() - started) / 1000.0
+                val rgbAll = SdNative.inpaint(
+                    null, null,
+                    sz.width, sz.height,
+                    prompt, negative,
+                    steps, cfg, 1.0f,
+                    baseSeed,
+                    sampler.value, scheduler.value,
+                    clipSkip, false, batch,
+                    lora, loraStr
+                )
+                markGpuInFlight(false)
+                val frameBytes = sz.width * sz.height * 3
+                val count = if (frameBytes > 0) rgbAll.size / frameBytes else 0
+                if (count <= 0) throw IllegalStateException("No image bytes returned")
+
+                val secs = ((System.currentTimeMillis() - started) / 1000L).toInt().coerceAtLeast(1)
+                val generated = ArrayList<GeneratedResult>(count)
+                for (k in 0 until count) {
+                    val bmp = rgbToBitmap(rgbAll, k * frameBytes, sz.width, sz.height)
+                    val seedK = baseSeed + k
+                    val uri = if (autoSave) saveBitmapToGallery(bmp, "Dream_${seedK}_${System.currentTimeMillis()}.png") else null
+                    generated += GeneratedResult(
+                        bitmap = bmp,
+                        seed = seedK,
+                        width = sz.width,
+                        height = sz.height,
+                        steps = steps,
+                        cfg = cfg,
+                        sampler = sampler.label,
+                        scheduler = scheduler.label,
+                        elapsedSec = secs,
+                        prompt = prompt,
+                        negative = negative,
+                        savedUri = uri,
+                    )
+                }
+
                 ui.post {
-                    if (text.isBlank()) {
-                        setBusy(false, "Describe returned nothing")
-                    } else {
-                        val old = editPrompt.text.toString().trim()
-                        if (old.isNotEmpty()) appendLog("Previous prompt: $old")
-                        editPrompt.setText(text)
-                        appendLog("Described in ${"%.1f".format(secs)}s: $text")
-                        setBusy(false, "Description added to the prompt (${"%.0f".format(secs)}s)")
-                    }
+                    generating = false
+                    window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                    val firstNewIdx = results.size
+                    results.addAll(generated)
+                    resultIdx = firstNewIdx
+                    showCurrentResult()
+                    frontScroll.post { frontScroll.smoothScrollTo(0, 0) }
+                    val saveNote = if (autoSave) " · Saved to Gallery" else ""
+                    val msg = "Done in ${secs}s · ${sz.width}×${sz.height} · Seed $baseSeed$saveNote"
+                    WorkService.finish(this, "Image ready (${secs}s)", true)
+                    setBusy(false, msg)
+                    appendLog(msg)
                 }
             } catch (t: Throwable) {
-                ui.post { appendLog("E Describe failed: ${t.message}"); setBusy(false, "Describe failed: ${t.message}") }
-            } finally {
-                copy.recycle()
+                markGpuInFlight(false)
+                ui.post {
+                    generating = false
+                    window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                    WorkService.finish(this, "Generation stopped", false)
+                    val err = t.message ?: "Generation failed"
+                    setBusy(false, err)
+                    appendLog("Generation error: $err")
+                    if (!cancelled && loadedBackend != "cpu") gpuFailureHint()
+                    toast(err)
+                }
             }
         }
     }
 
-    // ---------------------------------------------------------------- presets (one list per tab)
+    private fun cancelActiveWork() {
+        cancelled = true
+        if (downloading) {
+            ModelDownloader.cancel()
+            txtStatus.text = "Cancelling download…"
+            txtSettingsStatus.text = "Cancelling download…"
+        } else if (generating) {
+            SdNative.cancel(false)
+            txtStatus.text = "Stopping generation…"
+            txtSettingsStatus.text = "Stopping generation…"
+        }
+    }
 
-    private fun tabName() = when (mode) { 0 -> "Inpaint"; 1 -> "Img2Img"; 2 -> "Text"; else -> "Video" }
-
-    private fun presetStore(): org.json.JSONObject =
-        try { org.json.JSONObject(prefs.getString("presets_$mode", "{}") ?: "{}") }
-        catch (_: Throwable) { org.json.JSONObject() }
-
-    private fun presetNames() = presetStore().keys().asSequence().sortedBy { it.lowercase() }.toList()
-
-    private fun currentSettings() = org.json.JSONObject().apply {
-        put("negative", editNegative.text.toString())
-        put("sampler", spinSampler.selectedItemPosition)
-        put("scheduler", spinScheduler.selectedItemPosition)
-        put("steps", editSteps.text.toString())
-        put("cfg", editCfg.text.toString())
-        put("images", editImages.text.toString())
-        put("clipSkip", editClipSkip.text.toString())
-        put("style", spinStyle.selectedItemPosition)
-        if (mode != 2) {
-            put("strength", editStrength.text.toString())
-            put("size", spinSize.selectedItemPosition)
+    private fun setBusy(on: Boolean, status: String) {
+        busy = on
+        txtStatus.text = status
+        txtSettingsStatus.text = status
+        val vis = if (on) View.VISIBLE else View.GONE
+        progress.visibility = vis
+        btnCancel.visibility = vis
+        progressSettings.visibility = vis
+        btnSettingsCancel.visibility = vis
+        if (on) {
+            progress.isIndeterminate = true
+            progressSettings.isIndeterminate = true
+            ui.removeCallbacks(progressPoll)
+            ui.postDelayed(progressPoll, 350L)
         } else {
-            put("txtSize", spinTxtSize.selectedItemPosition)
+            ui.removeCallbacks(progressPoll)
         }
-        if (mode == 0) {
-            put("area", spinArea.selectedItemPosition)
-            put("blend", chkBlend.isChecked)
-            put("colorMatch", findViewById<CheckBox>(R.id.chkColorMatch).isChecked)
-            put("feather", findViewById<SeekBar>(R.id.seekFeather).progress)
+        updateUi()
+    }
+
+    private fun updateUi() {
+        discoverLocalModels()
+        val hasModel = modelFile != null
+        val isLoaded = try { SdNative.isLoaded() } catch (_: Throwable) { false }
+
+        txtModelQuick.text = when {
+            isLoaded && loadedModelName != null ->
+                "✓ ChilloutMix · ${if (loadedBackend == "cpu") "CPU" else "GPU Vulkan"} · Ready"
+            hasModel ->
+                "ChilloutMix Ready (${ModelStore.gb(modelFile!!.length())}) · Tap Load"
+            else ->
+                "ChilloutMix SD 1.5 · Not Downloaded (2.0 GB)"
+        }
+        btnQuickLoad.text = when {
+            isLoaded -> "Reload"
+            hasModel -> "Load"
+            else -> "Get"
+        }
+
+        btnTurbo.text = if (turboEnabled) "⚡ Turbo: ON (8s)" else "⚡ Turbo: OFF"
+        btnTurbo.setBackgroundResource(if (turboEnabled) R.drawable.bg_mage_chip_active else R.drawable.bg_mage_chip)
+        btnTurbo.setTextColor(Color.parseColor(if (turboEnabled) "#F7A8C8" else "#D8C6DF"))
+
+        txtModel.text = when {
+            isLoaded && loadedModelName != null ->
+                "Loaded: $loadedModelName (${if (loadedBackend == "cpu") "CPU" else "GPU Vulkan"})"
+            hasModel ->
+                "On device: ${modelFile!!.name} (${ModelStore.gb(modelFile!!.length())}) · Tap Load Model"
+            else ->
+                "ChilloutMix not downloaded yet · Tap Download (~2.0 GB) or Pick Local .safetensors"
+        }
+
+        btnDlChillout.text = if (hasModel) "ChilloutMix Downloaded ✓" else "Download ChilloutMix (2.0 GB)"
+        btnDlChillout.isEnabled = !busy && !hasModel
+        btnDlLcm.text = if (loraFile != null) "LCM LoRA Ready ✓" else "Get LCM LoRA (128 MB)"
+        btnDlLcm.isEnabled = !busy && loraFile == null
+
+        val driver = GpuDriver.installed(this)
+        txtDriverStatus.text = when {
+            customDriverActive && driver != null -> "GPU driver: ${driver.name} (active)"
+            driver != null -> "GPU driver: ${driver.name} (restart app to activate)"
+            else -> "GPU driver: system Vulkan default (tap Get Turnip for Honor X9c)"
+        }
+        btnRemoveTurnip.isEnabled = !busy && driver != null
+        btnDlTurnip.isEnabled = !busy
+
+        btnQuickLoad.isEnabled = !busy
+        btnTurbo.isEnabled = !busy
+        btnLoadModel.isEnabled = !busy && hasModel
+        btnPickLocalModel.isEnabled = !busy
+        btnGenerate.isEnabled = !busy
+        btnGenerate.text = when {
+            busy && generating -> "Generating…"
+            busy && downloading -> "Downloading…"
+            busy -> "Loading…"
+            else -> "✨ Generate Image"
         }
     }
 
-    private fun applySettings(j: org.json.JSONObject) {
-        fun sel(sp: Spinner, key: String) {
-            if (j.has(key)) sp.setSelection(j.getInt(key).coerceIn(0, sp.count - 1))
-        }
-        fun txt(e: EditText, key: String) { if (j.has(key)) e.setText(j.getString(key)) }
-        txt(editNegative, "negative"); txt(editSteps, "steps"); txt(editCfg, "cfg")
-        txt(editImages, "images"); txt(editClipSkip, "clipSkip"); txt(editStrength, "strength")
-        sel(spinSampler, "sampler"); sel(spinScheduler, "scheduler"); sel(spinStyle, "style")
-        sel(spinSize, "size"); sel(spinTxtSize, "txtSize"); sel(spinArea, "area")
-        if (j.has("blend")) chkBlend.isChecked = j.getBoolean("blend")
-        if (j.has("colorMatch")) findViewById<CheckBox>(R.id.chkColorMatch).isChecked = j.getBoolean("colorMatch")
-        if (j.has("feather")) findViewById<SeekBar>(R.id.seekFeather).progress = j.getInt("feather")
-        savePrefs()
-    }
+    // --------------------------------------------------------- Preview, Save, Share, Info
 
-    private fun askSavePreset() {
-        val input = EditText(this).apply {
-            hint = "Name, e.g. Fast LCM"
-            setSingleLine()
-        }
-        android.app.AlertDialog.Builder(this)
-            .setTitle("Save ${tabName()} settings as")
-            .setView(input)
-            .setPositiveButton("Save") { _, _ ->
-                val name = input.text.toString().trim()
-                if (name.isEmpty()) { toast("Give the preset a name"); return@setPositiveButton }
-                val store = presetStore()
-                val replaced = store.has(name)
-                store.put(name, currentSettings())
-                prefs.edit().putString("presets_$mode", store.toString()).apply()
-                toast(if (replaced) "Preset \"$name\" updated" else "Preset \"$name\" saved")
-            }
-            .setNegativeButton("Cancel", null)
-            .show()
-    }
-
-    private fun showPresets() {
-        val names = presetNames()
-        if (names.isEmpty()) {
-            toast("No ${tabName()} presets yet. Set things up and tap Save settings.")
+    private fun showCurrentResult() {
+        val cur = results.getOrNull(resultIdx)
+        if (cur == null) {
+            previewView.bitmap = null
+            emptyPreviewOverlay.visibility = View.VISIBLE
+            rowResultActions.visibility = View.GONE
             return
         }
-        android.app.AlertDialog.Builder(this)
-            .setTitle("${tabName()} presets")
-            .setItems(names.toTypedArray()) { _, i ->
-                applySettings(presetStore().getJSONObject(names[i]))
-                toast("Applied \"${names[i]}\"")
+        previewView.bitmap = cur.bitmap
+        emptyPreviewOverlay.visibility = View.GONE
+        rowResultActions.visibility = View.VISIBLE
+        txtResultIndex.text = "${resultIdx + 1} / ${results.size}"
+        btnPrev.isEnabled = resultIdx > 0
+        btnNext.isEnabled = resultIdx < results.lastIndex
+        btnSave.text = if (cur.savedUri != null) "Saved ✓" else "Save"
+    }
+
+    private fun saveCurrentResultManual() {
+        val cur = results.getOrNull(resultIdx) ?: return
+        if (cur.savedUri != null) {
+            toast("Already saved to Pictures/DreamImage")
+            return
+        }
+        val uri = saveBitmapToGallery(cur.bitmap, "Dream_${cur.seed}_${System.currentTimeMillis()}.png")
+        if (uri != null) {
+            cur.savedUri = uri
+            showCurrentResult()
+            toast("Saved to Pictures/DreamImage")
+        } else {
+            toast("Could not save image")
+        }
+    }
+
+    private fun shareCurrentResult() {
+        val cur = results.getOrNull(resultIdx) ?: return
+        val uri = cur.savedUri ?: saveBitmapToGallery(cur.bitmap, "Dream_${cur.seed}_${System.currentTimeMillis()}.png")
+            ?.also {
+                cur.savedUri = it
+                showCurrentResult()
             }
-            .setNeutralButton("Delete…") { _, _ ->
-                android.app.AlertDialog.Builder(this)
-                    .setTitle("Delete which preset?")
-                    .setItems(names.toTypedArray()) { _, i ->
-                        val store = presetStore()
-                        store.remove(names[i])
-                        prefs.edit().putString("presets_$mode", store.toString()).apply()
-                        toast("Deleted \"${names[i]}\"")
-                    }
-                    .setNegativeButton("Cancel", null)
-                    .show()
+        if (uri == null) {
+            toast("Could not prepare image for sharing")
+            return
+        }
+        val send = Intent(Intent.ACTION_SEND).apply {
+            type = "image/png"
+            putExtra(Intent.EXTRA_STREAM, uri)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        startActivity(Intent.createChooser(send, "Share Dream Image"))
+    }
+
+    private fun showCurrentResultInfo() {
+        val cur = results.getOrNull(resultIdx) ?: return
+        val msg = "Seed: ${cur.seed}\n" +
+            "Size: ${cur.width} × ${cur.height}\n" +
+            "Steps: ${cur.steps} · CFG: ${cur.cfg}\n" +
+            "Sampler: ${cur.sampler} · Scheduler: ${cur.scheduler}\n" +
+            "Time: ${cur.elapsedSec}s\n\n" +
+            "Prompt:\n${cur.prompt}\n\n" +
+            "Negative:\n${cur.negative}"
+        AlertDialog.Builder(this)
+            .setTitle("Image Details")
+            .setMessage(msg)
+            .setPositiveButton("Use Seed") { _, _ ->
+                editSeed.setText(cur.seed.toString())
+                savePrefs()
+                toast("Seed ${cur.seed} set")
+            }
+            .setNeutralButton("Copy Prompt") { _, _ ->
+                getSystemService(ClipboardManager::class.java)
+                    .setPrimaryClip(ClipData.newPlainText("Prompt", cur.prompt))
+                toast("Prompt copied")
             }
             .setNegativeButton("Close", null)
             .show()
     }
 
-    /** True when the loaded model or the chosen LoRA is an LCM one (judged by file name). */
-    private fun isLcmSetup() = loadedModelName?.contains("lcm", ignoreCase = true) == true ||
-        loraFile?.name?.contains("lcm", ignoreCase = true) == true
-
-    private fun applyLcmSettings() {
-        spinSampler.setSelection(samplers.indexOfFirst { it.label == "LCM" })
-        spinScheduler.setSelection(schedulers.indexOfFirst { it.label == "LCM" }.coerceAtLeast(0))
-        editSteps.setText("8")
-        editCfg.setText("1.6")
-        editLoraStrength.setText("0.9")
+    private fun rgbToBitmap(rgb: ByteArray, offset: Int, width: Int, height: Int): Bitmap {
+        val npx = width * height
+        val px = IntArray(npx)
+        var i = 0
+        var p = offset
+        while (i < npx) {
+            val r = rgb[p].toInt() and 0xFF
+            val g = rgb[p + 1].toInt() and 0xFF
+            val b = rgb[p + 2].toInt() and 0xFF
+            px[i] = (0xFF shl 24) or (r shl 16) or (g shl 8) or b
+            i++
+            p += 3
+        }
+        return Bitmap.createBitmap(px, width, height, Bitmap.Config.ARGB_8888)
     }
 
-    private fun applyNormalSettings() {
-        spinSampler.setSelection(samplers.indexOfFirst { it.label == "Euler a" })
-        spinScheduler.setSelection(0)
-        editSteps.setText("20")
-        editCfg.setText("7")
-    }
-
-    /** One line describing the sampling settings, for the log. */
-    private fun settingsLine(): String =
-        "sampler ${(spinSampler.selectedItem as Choice).label}, scheduler ${(spinScheduler.selectedItem as Choice).label}, " +
-            "steps ${editSteps.text}, CFG ${editCfg.text}, LoRA " +
-            (loraFile?.let { "${it.name} @ ${loraStrength()}" } ?: "none")
-
-    /**
-     * Catches the two mismatches that waste a long run: the LCM sampler without an LCM
-     * model/LoRA, and normal settings with one. Returns true if a dialog was shown.
-     */
-    private fun warnOnSettingsMismatch(run: () -> Unit): Boolean {
-        val lcmSampler = (spinSampler.selectedItem as Choice).label == "LCM"
-        val steps = editSteps.text.toString().toIntOrNull() ?: 20
-        val cfg = editCfg.text.toString().toFloatOrNull() ?: 7f
-        val lcm = isLcmSetup()
-        // A LoRA whose name doesn't say what it is might be an LCM one: don't second-guess it.
-        val unknownLora = loraFile != null && !lcm
-        val (message, fix) = when {
-            lcmSampler && !lcm && !unknownLora ->
-                "The LCM sampler only works with an LCM model or the LCM LoRA, and neither is in use. " +
-                    "Results will be poor.\n\nSwitch to Euler a, 20 steps, CFG 7? (Slower, but correct for this model. " +
-                    "Or cancel and add the LCM LoRA.)" to { applyNormalSettings() }
-            lcm && (!lcmSampler || cfg > 3.0f || steps > 14) ->
-                "An LCM model or LoRA is in use, but the settings are for a normal model " +
-                    "(sampler ${(spinSampler.selectedItem as Choice).label}, $steps steps, CFG $cfg). " +
-                    "That is much slower and usually gives burnt images.\n\nSwitch to LCM, 8 steps, CFG 1.6?" to { applyLcmSettings() }
-            else -> return false
-        }
-        android.app.AlertDialog.Builder(this)
-            .setTitle("Settings don't match the model")
-            .setMessage(message)
-            .setPositiveButton("Fix and run") { _, _ -> fix(); skipSettingsCheck = true; run() }
-            .setNeutralButton("Run anyway") { _, _ -> skipSettingsCheck = true; run() }
-            .setNegativeButton("Cancel", null)
-            .show()
-        return true
-    }
-
-    private var skipSettingsCheck = false
-
-    /** Everything one inpaint run needs, captured from the screen at the moment it was requested. */
-    private class InpaintParams(
-        val prompt: String, val negative: String, val steps: Int, val cfg: Float, val strength: Float,
-        val seed: Long, val sampler: Int, val scheduler: Int, val size: Int, val onlyMasked: Boolean,
-        val blend: Boolean, val colorMatch: Boolean, val feather: Float, val clipSkip: Int,
-        val tiling: Boolean, val count: Int, val summary: String,
-    )
-
-    private fun readInpaintParams(): InpaintParams {
-        var seed = editSeed.text.toString().toLongOrNull() ?: -1L
-        if (seed < 0) seed = Random.nextLong(0, Int.MAX_VALUE.toLong())
-        return InpaintParams(
-            prompt = applyBodySizeLogic(editPrompt.text.toString(), canvas.image != null),
-            negative = editNegative.text.toString(),
-            steps = (editSteps.text.toString().toIntOrNull() ?: 20).coerceIn(1, 150),
-            cfg = editCfg.text.toString().toFloatOrNull() ?: 7f,
-            strength = (editStrength.text.toString().toFloatOrNull() ?: 1f).coerceIn(0.01f, 1f),
-            seed = seed,
-            sampler = (spinSampler.selectedItem as Choice).value,
-            scheduler = (spinScheduler.selectedItem as Choice).value,
-            size = (spinSize.selectedItem as Choice).value,
-            onlyMasked = (spinArea.selectedItem as Choice).value == 1,
-            blend = chkBlend.isChecked,
-            colorMatch = findViewById<CheckBox>(R.id.chkColorMatch).isChecked,
-            // Slider 0–100 -> soft edge of 0.4%–20% of the mask's longer side.
-            feather = 0.004f + 0.196f * (findViewById<SeekBar>(R.id.seekFeather).progress / 100f),
-            clipSkip = editClipSkip.text.toString().toIntOrNull() ?: -1,
-            tiling = chkTiling.isChecked && !loadedWithTae,
-            count = (editImages.text.toString().toIntOrNull() ?: 1).coerceIn(1, 8),
-            summary = settingsLine(),
-        )
-    }
-
-    /**
-     * Inpaints on the worker thread, one image at a time, handing each finished full-size image
-     * to [onImage] as soon as it is ready. Returns how many were made. If the user stops part
-     * way, the images already finished are kept.
-     */
-    private fun inpaintCore(image: Bitmap, mask: Bitmap, p: InpaintParams, prefix: String = "",
-                            onImage: (index: Int, result: Bitmap) -> Unit): Int {
-        val job = ImageOps.prepare(image, mask, p.onlyMasked, p.size, 32, p.feather)
-            ?: throw IllegalStateException("Paint a mask over the area you want to change first")
-        ui.post {
-            appendLog("Inpainting ${p.count}× ${job.width}×${job.height} from region " +
-                "${job.region.toShortString()}, denoise ${p.strength}, seeds ${p.seed}–${p.seed + p.count - 1}\n  " + p.summary)
-        }
-        var made = 0
-        try {
-            for (k in 0 until p.count) {
-                if (k > 0 && (stopRequested || queueStop)) break
-                statusPrefix = prefix + if (p.count > 1) "Image ${k + 1}/${p.count} · " else ""
-                if (loadedBackend != "cpu") markGpuInFlight(true)
-                val out = try {
-                    SdNative.inpaint(job.rgb, job.mask, job.width, job.height, p.prompt, p.negative,
-                        p.steps, p.cfg, p.strength, p.seed + k, p.sampler, p.scheduler, p.clipSkip, p.tiling, 1,
-                        loraFile?.absolutePath, loraStrength())
-                } catch (t: Throwable) {
-                    markGpuInFlight(false)
-                    if (made > 0 && stopRequested) break   // cancelled after some were finished: keep those
-                    throw t
-                }
-                markGpuInFlight(false)
-                val gen = ImageOps.fromRgb(out, job.width, job.height)
-                val f = ImageOps.composite(image, mask, job, gen, p.blend, p.colorMatch)
-                gen.recycle()
-                onImage(k, f)
-                made++
-            }
-        } finally {
-            statusPrefix = prefix
-        }
-        return made
-    }
-
-    private fun hideKeyboardAndFocus() {
-        currentFocus?.let { v ->
-            try {
-                getSystemService(android.view.inputmethod.InputMethodManager::class.java)
-                    ?.hideSoftInputFromWindow(v.windowToken, 0)
-            } catch (_: Throwable) { }
-            v.clearFocus()
-        }
-    }
-
-    private fun generate() {
-        hideKeyboardAndFocus()
-        if (restoringBlocks()) {
-            txtStatus.text = "Tap 'Done restoring' before running Inpaint"
-            return
-        }
-        if (mode == 3) { createVideo(); return }
-        if (mode != 0) { create(); return }
-        if (busy) return
-        if (loadedModelName == null) {
-            if (modelFile != null) {
-                txtStatus.text = "Model not loaded yet — loading ${modelFile!!.name}…"
-                loadModel()
-            } else {
-                txtStatus.text = "No model downloaded yet — select a model to download"
-                showDownloadModelDialog()
-            }
-            return
-        }
-        if (!skipSettingsCheck && warnOnSettingsMismatch { generate() }) {
-            txtStatus.text = "Confirm sampler/LoRA settings popup to run"
-            return
-        }
-        skipSettingsCheck = false
-        val image = canvas.image ?: run {
-            txtStatus.text = "Upload a Source Image first"
-            toast("Tap Source Image to add a photo first")
-            return
-        }
-        if (!canvas.hasMask()) {
-            txtStatus.text = "Paint red mask over area to change (or use Direct Edit)"
-            toast("Paint a mask on the image first, or switch to Direct Edit")
-            return
-        }
-        val mask = canvas.mask ?: return
-        // If a result is showing, inpaint on top of the original again.
-        canvas.showResult = false
-
-        val p = readInpaintParams()
-        val maskCopy = mask.copy(Bitmap.Config.ALPHA_8, false)
-        lastSeed = p.seed
-        batchSize = p.count
-        stopRequested = false
-        btnCancel.text = if (p.count > 1) "Stop" else "Cancel"
-        savePrefs()
-        autoSaved = false
-        setBusy(true, "Preparing…")
-        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        val started = System.currentTimeMillis()
-
-        thread(name = "sd-gen") {
-            try {
-                val n = inpaintCore(image, maskCopy, p) { k, f ->
-                    // Show and save each image the moment it is finished.
-                    ui.post {
-                        if (k == 0) clearResults()
-                        results += f
-                        resultSeeds += p.seed + k
-                        autoSaveIfHidden(listOf(f))
-                        if (k == 0) showResultAt(0) else updateUi()
-                    }
-                }
-                val secs = (System.currentTimeMillis() - started) / 1000.0
-                ui.post {
-                    statusPrefix = ""
-                    setBusy(false, "Done: $n image${if (n == 1) "" else "s"} in ${"%.0f".format(secs)}s")
-                    if (results.isNotEmpty() && !canvas.showResult) showResultAt(resultIndex)
-                }
-            } catch (t: Throwable) {
-                markGpuInFlight(false)
-                val hint = if (loadedBackend != "cpu") " · Tap Log → Switch CPU" else ""
-                ui.post { statusPrefix = ""; setBusy(false, "Failed: ${t.message}$hint"); pollNative(); gpuFailureHint() }
-            } finally {
-                maskCopy.recycle()
-                ui.post { window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) }
-            }
-        }
-    }
-
-    // ---------------------------------------------------------------- video (AnimateDiff trial)
-
-    private fun motionFile(): File? =
-        ModelStore.dir(this, "motion").listFiles()?.firstOrNull { it.isFile && !it.name.endsWith(".part") }
-
-    private fun importMotion(uri: Uri) {
-        if (busy) return
-        val (name, _) = ModelStore.queryName(this, uri)
-        setBusy(true, "Copying motion module $name…")
-        thread(name = "motion-import") {
-            try {
-                val file = ModelStore.import(this, uri, "motion") { copied, total ->
-                    ui.post { if (total > 0) txtStatus.text = "Copying motion module… ${ModelStore.gb(copied)} / ${ModelStore.gb(total)}" }
-                }
-                ModelStore.checkFile(file)?.let { file.delete(); throw IllegalStateException(it) }
-                ui.post {
-                    appendLog("Motion module: ${file.name}. Go to the Video tab and tap Load to use it.")
-                    setBusy(false, "Motion module ready")
-                }
-            } catch (t: Throwable) {
-                ui.post { setBusy(false, "Motion module failed: ${t.message}") }
-            }
-        }
-    }
-
-    /** Plays the clip in the preview while the Video tab is showing. */
-    private val videoTicker = object : Runnable {
-        override fun run() {
-            if (mode != 3) return
-            val frames = galResults[3]
-            if (!busy && frames.size > 1) {
-                galIndex[3] = (galIndex[3] + 1) % frames.size
-                canvas.previewOriginal = null
-                canvas.preview = frames[galIndex[3]]
-            }
-            ui.postDelayed(this, 1000L / videoFps)
-        }
-    }
-
-    private fun createVideo() {
-        hideKeyboardAndFocus()
-        if (busy) return
-        if (loadedModelName == null) {
-            if (modelFile != null) loadModel() else showDownloadModelDialog()
-            return
-        }
-        if (motionFile() == null) { toast("Add a motion module first: Model → Choose motion module"); return }
-        if (!loadedWithMotion) { toast("Tap Load (Model section) while on the Video tab to load the motion module"); return }
-        val source = stylizeSource ?: run { toast("Tap Photo to choose a picture first"); return }
-        val prompt = editPrompt.text.toString().trim()
-        val negative = editNegative.text.toString().trim()
-        val steps = (editSteps.text.toString().toIntOrNull() ?: 20).coerceIn(1, 150)
-        val cfg = editCfg.text.toString().toFloatOrNull() ?: 7f
-        val strength = (editStrength.text.toString().toFloatOrNull() ?: 0.75f).coerceIn(0.05f, 1f)
-        var seed = editSeed.text.toString().toLongOrNull() ?: -1L
-        if (seed < 0) seed = Random.nextLong(0, Int.MAX_VALUE.toLong())
-        val sampler = (spinSampler.selectedItem as Choice).value
-        val scheduler = (spinScheduler.selectedItem as Choice).value
-        val size = (spinSize.selectedItem as Choice).value
-        val clipSkip = editClipSkip.text.toString().toIntOrNull() ?: -1
-        val frames = (findViewById<Spinner>(R.id.spinFrames).selectedItem as Choice).value
-        prefs.edit().putInt("frames", findViewById<Spinner>(R.id.spinFrames).selectedItemPosition).apply()
-
-        lastSeed = seed
-        batchSize = 1
-        stopRequested = false
-        btnCancel.text = "Cancel"
-        savePrefs()
-        autoSaved = false
-        setBusy(true, "Preparing video…")
-        statusPrefix = "Video ($frames frames) · "
-        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        val started = System.currentTimeMillis()
-
-        thread(name = "sd-video") {
-            try {
-                val scale = size.toFloat() / maxOf(source.width, source.height)
-                val w = maxOf(64, Math.round(source.width * scale / 64f) * 64)
-                val h = maxOf(64, Math.round(source.height * scale / 64f) * 64)
-                val scaled = Bitmap.createScaledBitmap(source, w, h, true)
-                val rgb = ImageOps.rgbBytes(scaled)
-                if (scaled !== source) scaled.recycle()
-                ui.post {
-                    appendLog("Video: $frames frames at ${w}×$h, denoise $strength, seed $seed\n  " + settingsLine() +
-                        "\n  (the LoRA is not used for video)")
-                }
-                if (loadedBackend != "cpu") markGpuInFlight(true)
-                val out = SdNative.video(rgb, w, h, prompt, negative, steps, cfg, strength, seed, sampler, scheduler,
-                    clipSkip, frames, videoFps)
-                markGpuInFlight(false)
-                val frame = w * h * 3
-                val n = out.size / frame
-                val imgs = (0 until n).map { ImageOps.fromRgb(out, w, h, it * frame) }
-                val secs = (System.currentTimeMillis() - started) / 1000.0
-                ui.post {
-                    statusPrefix = ""
-                    galResults[3].forEach { it.recycle() }
-                    galResults[3].clear(); galSeeds[3].clear(); galIndex[3] = 0
-                    galResults[3] += imgs
-                    galSeeds[3] += List(n) { seed }
-                    videoBytes = out; videoW = w; videoH = h
-                    setBusy(false, "Video done: $n frames in ${"%.0f".format(secs)}s (${"%.0f".format(secs / 60)} min)")
-                    appendLog("Video finished: $n frames in ${"%.0f".format(secs)}s")
-                    if (!visible || findViewById<CheckBox>(R.id.chkAutoSave).isChecked) saveVideoGif()
-                    if (mode == 3) { canvas.preview = imgs.firstOrNull(); updateUi() }
-                }
-            } catch (t: Throwable) {
-                markGpuInFlight(false)
-                statusPrefix = ""
-                ui.post { setBusy(false, "Video failed: ${t.message}"); pollNative(); gpuFailureHint() }
-            } finally {
-                ui.post { window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) }
-            }
-        }
-    }
-
-    /** Saves the last clip to Pictures/StableAndroid as a looping GIF. */
-    private fun saveVideoGif() {
-        val bytes = videoBytes ?: return
-        val w = videoW; val h = videoH
-        thread(name = "gif-save") {
-            val tmp = File(filesDir, "clip.gif")
-            try {
-                if (!SdNative.writeGif(tmp.absolutePath, bytes, w, h, videoFps)) throw IllegalStateException("couldn't write the GIF")
-                val resolver = applicationContext.contentResolver
-                val values = ContentValues().apply {
-                    put(MediaStore.Images.Media.DISPLAY_NAME, "video_${System.currentTimeMillis()}.gif")
-                    put(MediaStore.Images.Media.MIME_TYPE, "image/gif")
-                    put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/StableAndroid")
-                    put(MediaStore.Images.Media.IS_PENDING, 1)
-                }
-                val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
-                    ?: throw IllegalStateException("MediaStore insert failed")
-                resolver.openOutputStream(uri)?.use { o -> tmp.inputStream().use { it.copyTo(o) } }
-                values.clear()
-                values.put(MediaStore.Images.Media.IS_PENDING, 0)
-                resolver.update(uri, values, null, null)
-                ui.post { autoSaved = true; appendLog("Saved the clip as a GIF in Pictures/StableAndroid"); updateUi() }
-            } catch (t: Throwable) {
-                ui.post { appendLog("E Saving the GIF failed: ${t.message}"); toast("Saving the GIF failed: ${t.message}") }
-            } finally {
-                tmp.delete()
-            }
-        }
-    }
-
-    // ---------------------------------------------------------------- restore-original brush
-
-    /** A scaled copy of the source photo made for an Img2Img restore; recycled when it ends. */
-    private var restoreOrigTemp: Bitmap? = null
-
-    /** True (with a hint) while the restore brush is active, so other actions wait for Done. */
-    private fun restoringBlocks(): Boolean {
-        if (!canvas.restoring) return false
-        toast("Tap Done restoring first")
-        return true
-    }
-
-    private fun toggleRestore() {
-        if (busy) return
-        if (canvas.restoring) { finishRestore(); return }
-        val hasCurrent = (mode == 0 && results.isNotEmpty()) ||
-            (mode == 1 && createResults.isNotEmpty() && stylizeSource != null)
-        val options = mutableListOf<String>()
-        if (hasCurrent) options += "The result on screen"
-        options += "An image I saved earlier…"
-        android.app.AlertDialog.Builder(this)
-            .setTitle("Restore the original into…")
-            .setItems(options.toTypedArray()) { _, which ->
-                if (options[which].startsWith("The result")) restoreCurrent()
-                else {
-                    toast("First choose the edited image")
-                    pickImage(REQ_RESTORE_EDITED)
-                }
-            }
-            .setNegativeButton("Cancel", null)
-            .show()
-    }
-
-    private fun restoreCurrent() {
-        when (mode) {
-            0 -> {
-                val base = results.getOrNull(resultIndex) ?: return
-                val orig = canvas.image ?: return
-                if (!canvas.startRestore(base, orig)) { toast("The result and the photo are different sizes"); return }
-                restoreStarted()
-            }
-            1 -> {
-                val res = createResults.getOrNull(createIndex) ?: return
-                val src = stylizeSource ?: return
-                beginRestoreWith(res.copy(Bitmap.Config.ARGB_8888, false), src.copy(Bitmap.Config.ARGB_8888, false),
-                    createSeeds.getOrNull(createIndex) ?: -1L)
-            }
-        }
-    }
-
-    private var pendingRestoreEdited: Uri? = null
-
-    /** Second step of "an image I saved earlier": both pictures are chosen, load and line them up. */
-    private fun restoreFromFiles(edited: Uri, original: Uri) {
-        setBusy(true, "Opening the two images…")
-        thread {
-            try {
-                val e = ImageOps.load(contentResolver, edited)
-                val o = ImageOps.load(contentResolver, original)
-                // The two must be the same picture: the original is fitted exactly over the edit,
-                // with no moving or resizing, so their shapes have to match.
-                val ra = e.width.toFloat() / e.height
-                val rb = o.width.toFloat() / o.height
-                if (kotlin.math.abs(ra - rb) / ra > 0.03f) {
-                    e.recycle(); o.recycle()
-                    throw IllegalStateException("those two images are different shapes, so they aren't an edit and its " +
-                        "original (${e.width}×${e.height} and ${o.width}×${o.height})")
-                }
-                ui.post {
-                    setBusy(false, "Images opened")
-                    beginRestoreWith(e, o, -1L)
-                }
-            } catch (t: Throwable) {
-                ui.post { setBusy(false, "Couldn't start restoring: ${t.message}") }
-            }
-        }
-    }
-
-    /**
-     * Starts the restore brush in the Inpaint tab with [edited] as the picture and [original]
-     * fitted over it. Works at the larger of the two sizes, so restored parts keep the
-     * original's full detail. Takes ownership of both bitmaps.
-     */
-    private fun beginRestoreWith(edited: Bitmap, original: Bitmap, seed: Long) {
-        val useOrigSize = original.width.toLong() * original.height > edited.width.toLong() * edited.height
-        val w = if (useOrigSize) original.width else edited.width
-        val h = if (useOrigSize) original.height else edited.height
-        fun fit(b: Bitmap): Bitmap {
-            if (b.width == w && b.height == h) {
-                if (b.isMutable) return b
-                val m = b.copy(Bitmap.Config.ARGB_8888, true)
-                b.recycle()
-                return m
-            }
-            val s = Bitmap.createScaledBitmap(b, w, h, true)
-            if (s !== b) b.recycle()
-            return s
-        }
-        val base = fit(edited)
-        val orig = fit(original)
-        if (mode != 0) switchMode(0)
-        if (mode != 0) { base.recycle(); orig.recycle(); return }
-        clearResults()
-        canvas.setImage(base)
-        results += base.copy(Bitmap.Config.ARGB_8888, false)
-        resultSeeds += seed
-        resultIndex = 0
-        restoreOrigTemp = orig
-        if (!canvas.startRestore(base, orig)) { orig.recycle(); restoreOrigTemp = null; toast("Couldn't line the two images up"); return }
-        restoreStarted()
-    }
-
-    private fun restoreStarted() {
-        btnBrush.text = "Brush"
-        appendLog("Restore: started (${canvas.image?.width}×${canvas.image?.height})")
-        txtStatus.text = "Paint where the original should come back. Two fingers to zoom. Tap Done restoring when finished."
-        updateUi()
-    }
-
-    private fun finishRestore() {
-        val out = canvas.finishRestore()
-        restoreOrigTemp?.recycle(); restoreOrigTemp = null
-        btnBrush.text = "Brush"
-        if (out == null) {
-            txtStatus.text = "Nothing was restored (no painted area was found)"
-            appendLog("Restore: finished with nothing painted")
-            if (results.isNotEmpty()) showResultAt(resultIndex) else updateUi()
-            return
-        }
-        val i = resultIndex.coerceIn(0, maxOf(0, results.size - 1))
-        if (results.isEmpty()) { results += out; resultSeeds += -1L } else {
-            val old = results[i]
-            results[i] = out
-            canvas.result = out
-            old.recycle()
-        }
-        autoSaved = false
-        txtStatus.text = "Original restored over about ${canvas.lastRestoredPercent}% of the picture"
-        appendLog("Restore: original painted back over about ${canvas.lastRestoredPercent}% of a ${out.width}×${out.height} image")
-        showResultAt(i)
-        if (findViewById<CheckBox>(R.id.chkAutoSave).isChecked) {
-            val copy = out.copy(Bitmap.Config.ARGB_8888, false)
-            thread {
-                val ok = try { writePng(copy); true } catch (_: Throwable) { false }
-                copy.recycle()
-                ui.post {
-                    if (ok) { autoSaved = true; appendLog("Saved the restored image to Pictures/StableAndroid"); updateUi() }
-                }
-            }
-        }
-    }
-
-    // ---------------------------------------------------------------- inpaint queue
-
-    private class QueueItem(val id: Int, val name: String, val params: InpaintParams)
-    private val queue = mutableListOf<QueueItem>()
-    private var queueNextId = 1
-    @Volatile private var queueRunning = false
-    @Volatile private var queueStop = false
-
-    private fun queueDir() = File(filesDir, "queue").apply { mkdirs() }
-
-    /** Stores the open photo, its mask and the current settings as one queued job. */
-    private fun addToQueue() {
-        if (busy || restoringBlocks()) return
-        val image = canvas.image ?: run { toast("Open an image first"); return }
-        val mask = canvas.mask ?: return
-        if (!canvas.hasMask()) { toast("Paint a mask over the area to change first"); return }
-        val p = readInpaintParams()
-        val id = queueNextId++
-        val imgCopy = image.copy(Bitmap.Config.ARGB_8888, false)
-        val maskCopy = mask.copy(Bitmap.Config.ALPHA_8, false)
-        setBusy(true, "Adding to queue…")
-        thread(name = "queue-add") {
-            try {
-                File(queueDir(), "$id.img.png").outputStream().use { imgCopy.compress(Bitmap.CompressFormat.PNG, 100, it) }
-                // ALPHA_8 can't be written directly; store the alpha in an ARGB image.
-                val px = ImageOps.alphaOf(maskCopy)
-                val argb = Bitmap.createBitmap(IntArray(px.size) { (px[it].toInt() and 0xFF) shl 24 },
-                    maskCopy.width, maskCopy.height, Bitmap.Config.ARGB_8888)
-                File(queueDir(), "$id.mask.png").outputStream().use { argb.compress(Bitmap.CompressFormat.PNG, 100, it) }
-                argb.recycle()
-                ui.post {
-                    queue += QueueItem(id, "Photo $id (${imgCopy.width}×${imgCopy.height})", p)
-                    canvas.clearMask()
-                    setBusy(false, "Added. ${queue.size} in the queue. Open the next photo, or tap Run queue.")
-                }
-            } catch (t: Throwable) {
-                ui.post { setBusy(false, "Couldn't add to the queue: ${t.message}") }
-            } finally {
-                imgCopy.recycle(); maskCopy.recycle()
-            }
-        }
-    }
-
-    private fun clearQueue() {
-        if (busy) return
-        queue.clear()
-        queueDir().listFiles()?.forEach { it.delete() }
-        txtStatus.text = "Queue cleared"
-        updateUi()
-    }
-
-    private fun runQueue() {
-        if (busy || restoringBlocks()) return
-        if (queue.isEmpty()) { toast("The queue is empty. Paint a mask and tap Add to queue."); return }
-        if (loadedModelName == null) {
-            if (modelFile != null) loadModel() else showDownloadModelDialog()
-            return
-        }
-        if (!skipSettingsCheck && warnOnSettingsMismatch { runQueue() }) return
-        skipSettingsCheck = false
-        val items = queue.toList()
-        queueRunning = true
-        queueStop = false
-        batchSize = 1
-        stopRequested = false
-        btnCancel.text = "Stop"
-        setBusy(true, "Starting the queue…")
-        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        val started = System.currentTimeMillis()
-        thread(name = "sd-queue") {
-            var done = 0
-            var saved = 0
-            var failed = 0
-            for ((i, item) in items.withIndex()) {
-                if (queueStop) break
-                statusPrefix = "Photo ${i + 1}/${items.size} · "
-                ui.post { appendLog("Queue: ${item.name}, ${i + 1} of ${items.size}") }
-                var image: Bitmap? = null
-                var mask: Bitmap? = null
-                try {
-                    val imgFile = File(queueDir(), "${item.id}.img.png")
-                    val maskFile = File(queueDir(), "${item.id}.mask.png")
-                    image = android.graphics.BitmapFactory.decodeFile(imgFile.absolutePath)
-                        ?: throw IllegalStateException("queued photo is missing")
-                    val maskArgb = android.graphics.BitmapFactory.decodeFile(maskFile.absolutePath)
-                        ?: throw IllegalStateException("queued mask is missing")
-                    mask = maskArgb.extractAlpha()
-                    maskArgb.recycle()
-                    inpaintCore(image, mask, item.params, "Photo ${i + 1}/${items.size} · ") { _, f ->
-                        try { writePng(f); saved++ } catch (_: Throwable) { }
-                        f.recycle()
-                    }
-                    done++
-                    imgFile.delete(); maskFile.delete()
-                    ui.post { queue.removeAll { it.id == item.id }; updateUi() }
-                } catch (t: Throwable) {
-                    markGpuInFlight(false)
-                    if (queueStop) break          // cancelled by the user: leave it queued
-                    failed++
-                    ui.post { appendLog("E Queue: ${item.name} failed: ${t.message}. Moving on.") }
-                } finally {
-                    image?.recycle(); mask?.recycle()
-                }
-            }
-            statusPrefix = ""
-            queueRunning = false
-            val secs = (System.currentTimeMillis() - started) / 1000
-            ui.post {
-                window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-                val msg = "Queue ${if (queueStop) "stopped" else "finished"}: $done photo${if (done == 1) "" else "s"} done, " +
-                    "$saved image${if (saved == 1) "" else "s"} saved" + (if (failed > 0) ", $failed failed" else "") +
-                    (if (queue.isNotEmpty()) ", ${queue.size} still queued" else "") + " (${secs}s)"
-                appendLog(msg)
-                setBusy(false, msg)
-            }
-        }
-    }
-
-    private fun clearResults() {
-        comparingOutput = false
-        canvas.result = null
-        canvas.showResult = false
-        results.forEach { it.recycle() }
-        results.clear(); resultSeeds.clear(); resultIndex = 0
-    }
-
-    private fun currentIndex() = if (mode != 0) createIndex else resultIndex
-
-    private fun currentResult(): Bitmap? =
-        if (mode != 0) createResults.getOrNull(createIndex) else canvas.result
-
-    private fun showResultAt(i: Int) {
-        if (canvas.restoring) return
-        if (mode != 0) {
-            if (createResults.isEmpty()) return
-            createIndex = ((i % createResults.size) + createResults.size) % createResults.size
-            refreshStylizePreview()
-            updateUi()
-            return
-        }
-        if (results.isEmpty()) return
-        resultIndex = ((i % results.size) + results.size) % results.size
-        canvas.result = results[resultIndex]
-        canvas.showResult = true
-        updateUi()
-    }
-
-    private fun promptKey(m: Int) = when (m) { 0 -> "prompt"; 1 -> "prompt_create"; 2 -> "prompt_text"; else -> "prompt_video" }
-    private fun negativeKey(m: Int) = when (m) { 0 -> "negative"; 1 -> "negative_create"; 2 -> "negative_text"; else -> "negative_video" }
-
-    private fun strengthKey(m: Int) = when (m) { 0 -> "strength"; 3 -> "strength_video"; else -> "strength_stylize" }
-
-    private fun loadPromptsFor(m: Int) {
-        editStrength.setText(prefs.getString(strengthKey(m), when (m) { 0 -> "1.0"; 3 -> "0.75"; else -> "0.6" }))
-        if (m == 3) {
-            editPrompt.setText(prefs.getString(promptKey(3), ""))
-            editNegative.setText(prefs.getString(negativeKey(3), "blurry, low quality, deformed, static, watermark, text"))
-        } else if (m == 0) {
-            editPrompt.setText(prefs.getString(promptKey(0), ""))
-            editNegative.setText(prefs.getString(negativeKey(0), "blurry, low quality, deformed, watermark, text"))
-        } else if (m == 2) {
-            editPrompt.setText(prefs.getString(promptKey(2), ""))
-            editNegative.setText(prefs.getString(negativeKey(2),
-                "blurry, low quality, deformed, bad anatomy, extra fingers, watermark, text"))
-        } else {
-            editPrompt.setText(prefs.getString(promptKey(1), ""))
-            editNegative.setText(prefs.getString(negativeKey(1),
-                "blurry, low quality, deformed, bad anatomy, extra fingers, watermark, text"))
-        }
-    }
-
-    private fun switchMode(m: Int) {
-        if (busy || m == mode) return
-        if (restoringBlocks()) return
-        savePrefs()          // stores the current tab's prompts
-        mode = m
-        loadPromptsFor(m)
-        savePrefs()
-        updateDenoiseButtons()
-        renderPromptChips()
-        applyMode()
-    }
-
-    private fun applyMode() {
-        val create = mode != 0
-        val text = mode == 2
-        canvas.previewMode = create
-        if (create) refreshStylizePreview() else { canvas.preview = null; canvas.previewOriginal = null }
-        val inpaintVis = if (create) View.GONE else View.VISIBLE
-        findViewById<View>(R.id.rowTools).visibility = inpaintVis
-        findViewById<View>(R.id.rowBrush).visibility = inpaintVis
-        findViewById<View>(R.id.cellArea).visibility = inpaintVis
-        findViewById<View>(R.id.cellWorkSize).visibility = if (text) View.GONE else View.VISIBLE
-        findViewById<View>(R.id.cellStrength).visibility = if (text) View.GONE else View.VISIBLE
-        findViewById<View>(R.id.cellTxtSize).visibility = if (text) View.VISIBLE else View.GONE
-        findViewById<View>(R.id.btnStylePhoto).visibility = if (text) View.GONE else View.VISIBLE
-        findViewById<View>(R.id.btnCreateExpand).visibility = if (mode == 1) View.VISIBLE else View.GONE
-        chkBlend.visibility = inpaintVis
-        findViewById<View>(R.id.rowFeather).visibility = inpaintVis
-        findViewById<View>(R.id.chkColorMatch).visibility = inpaintVis
-        findViewById<View>(R.id.rowCreate).visibility = if (create) View.VISIBLE else View.GONE
-        findViewById<View>(R.id.chkSharpen).visibility = if (create && mode != 3) View.VISIBLE else View.GONE
-        findViewById<View>(R.id.rowVideo).visibility = if (mode == 3) View.VISIBLE else View.GONE
-        findViewById<View>(R.id.rowQueue).visibility = inpaintVis
-        btnGenerate.text = when (mode) { 0 -> "Inpaint"; 1 -> "Direct Edit"; 2 -> "Create"; else -> "Make video" }
-        txtModeHint.text = when (mode) {
-            0 -> "Mode A (Mask Inpaint): Paint over area to change, then pick or type prompt"
-            1 -> "Mode B (Direct Edit): Edits whole image from prompt without mask"
-            2 -> "Text to Image: Generate from prompt only"
-            else -> "Video: Animate Source Image with motion module"
-        }
-        findViewById<View>(R.id.rowDenoiseQuick).visibility = if (text) View.GONE else View.VISIBLE
-        styleModeTab(btnTabInpaint, mode == 0)
-        styleModeTab(btnTabCreate, mode == 1)
-        styleModeTab(btnTabText, mode == 2)
-        styleModeTab(findViewById<Button>(R.id.btnTabVideo), mode == 3)
-        if (mode == 3) {
-            if (!prefs.getBoolean("videoTuned", false)) {
-                // AnimateDiff needs normal (non-LCM) sampling; start small so the first try is quick.
-                prefs.edit().putBoolean("videoTuned", true).apply()
-                spinSampler.setSelection(samplers.indexOfFirst { it.label == "Euler" })
-                spinScheduler.setSelection(schedulers.indexOfFirst { it.label == "Karras" })
-                editSteps.setText("20"); editCfg.setText("7"); editStrength.setText("0.75")
-                spinSize.setSelection(sizes.indexOfFirst { it.value == 256 })
-                appendLog("Video tab: set Euler, Karras, 20 steps, CFG 7, denoise 0.75, working size 256. " +
-                    "These sampler settings are shared with the other tabs, so switch back (or use a preset) afterwards.")
-            }
-            ui.removeCallbacks(videoTicker)
-            ui.post(videoTicker)
-        }
-        btnUseResult.text = if (create) "Edit in Inpaint" else "Keep & continue"
-        editPrompt.hint = when (mode) {
-            0 -> "what should appear in the masked area"
-            1 -> "what the photo should become, e.g. a man with a beard in a red jacket, oil painting"
-            else -> "describe the image, e.g. a lighthouse on a cliff at sunset, dramatic clouds"
-        }
-
-        updateUi()
-    }
-
-    /** Stylize tab: redraw the whole photo in the chosen style (img2img, no mask). */
-    private fun create() {
-        hideKeyboardAndFocus()
-        if (busy) return
-        if (loadedModelName == null) {
-            if (modelFile != null) loadModel() else showDownloadModelDialog()
-            return
-        }
-        if (!skipSettingsCheck && warnOnSettingsMismatch { create() }) return
-        skipSettingsCheck = false
-        val textMode = mode == 2
-        val source = if (textMode) null else (stylizeSource ?: canvas.image ?: run { toast("Tap Source Image to add a photo first"); return })
-        val style = spinStyle.selectedItem as Style
-        val rawUserPrompt = editPrompt.text.toString().trim()
-        if (rawUserPrompt.isEmpty() && (textMode || style.tags.isEmpty())) {
-            toast(if (textMode) "Describe the image first" else "Pick a style or describe the result"); return
-        }
-        val userPrompt = applyBodySizeLogic(rawUserPrompt, !textMode && source != null)
-        val (txtW, txtH) = txtDims[(spinTxtSize.selectedItem as Choice).value]
-        val sharpen = findViewById<CheckBox>(R.id.chkSharpen).isChecked
-        val prompt = listOf(style.tags, userPrompt).filter { it.isNotEmpty() }.joinToString(", ")
-        val negative = listOf(editNegative.text.toString().trim(), style.negative)
-            .filter { it.isNotEmpty() }.joinToString(", ")
-        val steps = (editSteps.text.toString().toIntOrNull() ?: 20).coerceIn(1, 150)
-        val cfg = editCfg.text.toString().toFloatOrNull() ?: 7f
-        val strength = (editStrength.text.toString().toFloatOrNull() ?: 0.6f).coerceIn(0.05f, 1f)
-        var seed = editSeed.text.toString().toLongOrNull() ?: -1L
-        if (seed < 0) seed = Random.nextLong(0, Int.MAX_VALUE.toLong())
-        val sampler = (spinSampler.selectedItem as Choice).value
-        val scheduler = (spinScheduler.selectedItem as Choice).value
-        val size = (spinSize.selectedItem as Choice).value
-        val clipSkip = editClipSkip.text.toString().toIntOrNull() ?: -1
-        val tiling = chkTiling.isChecked && !loadedWithTae
-        val count = (editImages.text.toString().toIntOrNull() ?: 1).coerceIn(1, 8)
-
-        lastSeed = seed
-        batchSize = count
-        stopRequested = false
-        btnCancel.text = if (count > 1) "Stop" else "Cancel"
-        savePrefs()
-        autoSaved = false
-        setBusy(true, "Preparing…")
-        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        val started = System.currentTimeMillis()
-
-        thread(name = "sd-stylize") {
-            try {
-                // Whole photo scaled so its long side is about the working size (multiples of 64).
-                var w = txtW
-                var h = txtH
-                var rgb: ByteArray? = null
-                var fullMask: ByteArray? = null
-                if (source != null) {
-                    val scale = size.toFloat() / maxOf(source.width, source.height)
-                    w = maxOf(64, Math.round(source.width * scale / 64f) * 64)
-                    h = maxOf(64, Math.round(source.height * scale / 64f) * 64)
-                    val scaled = Bitmap.createScaledBitmap(source, w, h, true)
-                    rgb = ImageOps.rgbBytes(scaled)
-                    if (scaled !== source) scaled.recycle()
-                    fullMask = ByteArray(w * h) { 255.toByte() }
-                } else if (loadedIsInpaint) {
-                    // Inpainting models can't run from text alone: give them a blank grey
-                    // canvas with everything masked, which is the same as repainting it all.
-                    rgb = ByteArray(w * h * 3) { 127 }
-                    fullMask = ByteArray(w * h) { 255.toByte() }
-                    ui.post { appendLog("Inpainting model in the Text tab: using a blank canvas. A normal SD 1.5 model gives better results here.") }
-                }
-                ui.post {
-                    appendLog((if (textMode) "Text to image" else "Img2Img (denoise $strength)") +
-                        " $count× ${w}×$h, style ${style.label}, seeds $seed–${seed + count - 1}\n  " + settingsLine())
-                }
-                var made = 0
-                for (k in 0 until count) {
-                    if (k > 0 && stopRequested) break
-                    statusPrefix = if (count > 1) "Image ${k + 1}/$count · " else ""
-                    if (loadedBackend != "cpu") markGpuInFlight(true)
-                    val out = try {
-                        SdNative.inpaint(rgb, fullMask, w, h, prompt, negative, steps, cfg,
-                            if (textMode) 1f else strength, seed + k,
-                            sampler, scheduler, clipSkip, tiling, 1, loraFile?.absolutePath, loraStrength())
-                    } catch (t: Throwable) {
-                        markGpuInFlight(false)
-                        if (made > 0 && stopRequested) break   // cancelled after some were finished: keep those
-                        throw t
-                    }
-                    markGpuInFlight(false)
-                    var img = ImageOps.fromRgb(out, w, h)
-                    if (sharpen && !stopRequested) {
-                        val better = sharpenFaces(img, k + 1, count, prompt, negative, steps, cfg, seed + k,
-                            sampler, scheduler, clipSkip, tiling)
-                        if (better !== img) img.recycle()
-                        img = better
-                    }
-                    val finished = img
-                    val first = made == 0
-                    // Show and save each image the moment it is finished.
-                    ui.post {
-                        if (first) clearCreateResults()
-                        createResults += finished
-                        createSeeds += seed + k
-                        autoSaveIfHidden(listOf(finished))
-                        if (first) showResultAt(0) else updateUi()
-                    }
-                    made++
-                }
-                statusPrefix = ""
-                val n = made
-                val secs = (System.currentTimeMillis() - started) / 1000.0
-                ui.post {
-                    setBusy(false, "Done: $n image${if (n == 1) "" else "s"} in ${"%.0f".format(secs)}s")
-                }
-            } catch (t: Throwable) {
-                markGpuInFlight(false)
-                ui.post { statusPrefix = ""; setBusy(false, "Failed: ${t.message}"); pollNative(); gpuFailureHint() }
-            } finally {
-                ui.post { window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) }
-            }
-        }
-    }
-
-    /** True when the results on screen were already written by auto-save. */
-    private var autoSaved = false
-
-    private fun askNotificationPermissionOnce() {
-        if (Build.VERSION.SDK_INT < 33 || prefs.getBoolean("askedNotif", false)) return
-        prefs.edit().putBoolean("askedNotif", true).apply()
-        if (checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) !=
-            android.content.pm.PackageManager.PERMISSION_GRANTED) {
-            requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 10)
-        }
-    }
-
-    /** If the app isn't on screen when a run finishes, save the results so they can't be lost. */
-    private fun autoSaveIfHidden(images: List<Bitmap>) {
-        val always = findViewById<CheckBox>(R.id.chkAutoSave).isChecked
-        if ((visible && !always) || images.isEmpty()) return
-        val copies = images.map { it.copy(Bitmap.Config.ARGB_8888, false) }
-        thread {
-            var saved = 0
-            var error: String? = null
-            copies.forEach {
-                try { writePng(it); saved++ } catch (t: Throwable) { error = t.message }
-                it.recycle()
-            }
-            ui.post {
-                appendLog(if (error == null) "Saved $saved image(s) to Pictures/StableAndroid"
-                    else "E Auto-save: $saved of ${copies.size} saved (${error})")
-                autoSaved = error == null
-                updateUi()
-            }
-        }
-    }
-
-    private fun writePng(bmp: Bitmap) {
-        val resolver = applicationContext.contentResolver
-        val values = ContentValues().apply {
-            put(MediaStore.Images.Media.DISPLAY_NAME, "sd_${System.currentTimeMillis()}.png")
-            put(MediaStore.Images.Media.MIME_TYPE, "image/png")
-            put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/StableAndroid")
-            put(MediaStore.Images.Media.IS_PENDING, 1)
-        }
-        val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
-            ?: throw IllegalStateException("MediaStore insert failed")
-        resolver.openOutputStream(uri)?.use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
-        values.clear()
-        values.put(MediaStore.Images.Media.IS_PENDING, 0)
-        resolver.update(uri, values, null, null)
-    }
-
-    @Volatile private var statusPrefix = ""
-
-    /**
-     * Enlarges [img] ×2, finds faces with Android's built-in detector and redraws each one at
-     * full working size, so eyes and features get far more pixels. Runs on the worker thread.
-     * Returns the enlarged image (with or without redrawn faces); never throws.
-     */
-    private fun sharpenFaces(img: Bitmap, index: Int, total: Int, prompt: String, negative: String,
-                             steps: Int, cfg: Float, seed: Long, sampler: Int, scheduler: Int,
-                             clipSkip: Int, tiling: Boolean): Bitmap {
-        val bw = (img.width * 2) and 1.inv()
-        val bh = img.height * 2
-        var big = Bitmap.createScaledBitmap(img, bw, bh, true)
-        try {
-            val probe = big.copy(Bitmap.Config.RGB_565, false)
-            val found = arrayOfNulls<android.media.FaceDetector.Face>(4)
-            val count = android.media.FaceDetector(bw, bh, 4).findFaces(probe, found)
-            probe.recycle()
-            val faces = found.take(count).filterNotNull().filter { it.confidence() >= 0.3f }
-            if (faces.isEmpty()) {
-                ui.post { appendLog("Sharpen faces: no face found in image $index, so it was only enlarged.") }
-                return big
-            }
-            faces.forEachIndexed { f, face ->
-                val mid = android.graphics.PointF().also { face.getMidPoint(it) }
-                val eyes = face.eyesDistance()
-                val mask = Bitmap.createBitmap(bw, bh, Bitmap.Config.ALPHA_8)
-                android.graphics.Canvas(mask).drawOval(
-                    mid.x - eyes * 1.5f, mid.y - eyes * 1.6f, mid.x + eyes * 1.5f, mid.y + eyes * 2.2f,
-                    android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { color = android.graphics.Color.WHITE })
-                val job = ImageOps.prepare(big, mask, true, 512, 32)
-                if (job != null) {
-                    statusPrefix = "Sharpening face ${f + 1}/${faces.size}" +
-                        (if (total > 1) " (image $index/$total)" else "") + " · "
-                    ui.post { appendLog("Sharpen faces: image $index face ${f + 1}, region ${job.region.toShortString()} at ${job.width}×${job.height}") }
-                    if (loadedBackend != "cpu") markGpuInFlight(true)
-                    val out = SdNative.inpaint(job.rgb, job.mask, job.width, job.height,
-                        "$prompt, detailed face, sharp detailed eyes", negative, maxOf(steps, 8), cfg, 0.45f, seed,
-                        sampler, scheduler, clipSkip, tiling, 1, loraFile?.absolutePath, loraStrength())
-                    markGpuInFlight(false)
-                    val gen = ImageOps.fromRgb(out, job.width, job.height)
-                    val next = ImageOps.composite(big, mask, job, gen, true)
-                    gen.recycle()
-                    big.recycle()
-                    big = next
-                }
-                mask.recycle()
-            }
-        } catch (t: Throwable) {
-            markGpuInFlight(false)
-            ui.post { appendLog("Sharpen faces stopped: ${t.message}. Keeping the enlarged image.") }
-        }
-        return big
-    }
-
-    private fun saveResult() {
-        if (restoringBlocks()) return
-        if (mode == 3) { saveVideoGif(); return }
-        val bmp = currentResult() ?: return
-        thread {
-            try {
-                val values = ContentValues().apply {
-                    put(MediaStore.Images.Media.DISPLAY_NAME, "inpaint_${System.currentTimeMillis()}.png")
-                    put(MediaStore.Images.Media.MIME_TYPE, "image/png")
-                    put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/StableAndroid")
-                    put(MediaStore.Images.Media.IS_PENDING, 1)
-                }
-                val uri = contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
-                    ?: throw IllegalStateException("MediaStore insert failed")
-                contentResolver.openOutputStream(uri)?.use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
-                values.clear()
-                values.put(MediaStore.Images.Media.IS_PENDING, 0)
-                contentResolver.update(uri, values, null, null)
-                ui.post { toast("Saved to Pictures/StableAndroid") }
-            } catch (t: Throwable) {
-                ui.post { toast("Save failed: ${t.message}") }
-            }
-        }
-    }
-
-    // ---------------------------------------------------------------- ui state
-
-    private fun setBusy(b: Boolean, status: String) {
-        val wasBusy = busy
-        busy = b
-        txtStatus.text = status
-        if (b) {
-            askNotificationPermissionOnce()
-            WorkService.start(this, status)
-        } else if (wasBusy) {
-            WorkService.finish(this, status, announce = !visible)
-        }
-        progress.isIndeterminate = b
-        progressSettings.isIndeterminate = b
-        txtSettingsStatus.text = status
-        if (!b) {
-            genStartedAtMs = 0L
-            progress.isIndeterminate = false
-            progress.progress = 0
-            progressSettings.isIndeterminate = false
-            progressSettings.progress = 0
-            pollNative()
-        } else if (!downloadingModel) {
-            genStartedAtMs = System.currentTimeMillis()
-            ui.removeCallbacks(poller)
-            ui.post(poller)
-        }
-        updateUi()
-    }
-
-    private fun pollNative() {
-        val log = try { SdNative.drainLog() } catch (t: Throwable) { "" }
-        if (log.isNotEmpty()) appendLog(log.trimEnd())
-        if (!busy || downloadingModel) return
-        val p = SdNative.progress()
-        val step = p[0]; val total = p[1]; val img = p[2]
-        val stage = SdNative.stage()
-        val imgLabel = if (statusPrefix.isNotEmpty()) statusPrefix
-            else if (batchSize > 1 && img > 0) "Image ${img.coerceAtMost(batchSize)}/$batchSize · " else ""
-        if (step > 0 && total > 0) {
-            progress.isIndeterminate = false
-            progress.max = total
-            progress.progress = step
-            val t = SdNative.lastStepTime()
-            val speed = if (t > 0) " · ${"%.1f".format(t)}s/it" else ""
-            val statusText = imgLabel + "Step $step/$total$speed" + if (stage.isNotEmpty()) " · $stage" else ""
-            txtStatus.text = statusText
-            txtSettingsStatus.text = statusText
-            progressSettings.isIndeterminate = false
-            progressSettings.max = total
-            progressSettings.progress = step
-            WorkService.update(this, imgLabel + "Step $step/$total$speed", step, total)
-        } else if (stage.isNotEmpty() && !txtStatus.text.contains("Step ")) {
-            txtStatus.text = "$imgLabel$stage"
-            txtSettingsStatus.text = "$imgLabel$stage"
-        } else if (genStartedAtMs > 0L && !txtStatus.text.contains("Step ")) {
-            val waitSecs = ((System.currentTimeMillis() - genStartedAtMs) / 1000L).coerceAtLeast(0L)
-            if (waitSecs >= 1L) {
-                val dev = if (loadedBackend == "cpu") "CPU" else "GPU"
-                val waitMsg = "${imgLabel}Preparing on $dev… ${waitSecs}s"
-                txtStatus.text = waitMsg
-                txtSettingsStatus.text = waitMsg
-            }
-        }
-    }
-
-    private fun appendLog(s: String) {
-        try { File(filesDir, "session.log").appendText(s + "\n") } catch (_: Throwable) { }
-        logBuffer.append(s).append('\n')
-        if (logBuffer.length > 30_000) logBuffer.delete(0, logBuffer.length - 30_000)
-        txtLog.text = logBuffer.takeLast(6_000)
-    }
-
-    private fun updateUi() {
-        val loaded = loadedModelName != null
-        txtModel.text = when {
-            loaded -> "Loaded: $loadedModelName"
-            modelFile != null -> "Ready: ${modelFile!!.name} (${ModelStore.gb(modelFile!!.length())}, not loaded)"
-            else -> "No .safetensors chosen. Use an SD 1.5 inpainting checkpoint for best results."
-        }
-        val hasSrc = canvas.image != null || stylizeSource != null
-        emptySourceOverlay.visibility = if (mode != 2 && !hasSrc) View.VISIBLE else View.GONE
-        btnChangeSource.visibility = if (mode != 2 && hasSrc) View.VISIBLE else View.GONE
-        val ready = loaded && (mode == 2 || hasSrc)
-        btnGenerate.isEnabled = !busy
-        btnGenerate.alpha = if (!busy && ready) 1f else 0.55f
-        btnCancel.visibility = if (busy) View.VISIBLE else View.GONE
-        btnTabText.isEnabled = !busy
-        findViewById<View>(R.id.btnTabVideo).isEnabled = !busy
-        findViewById<Button>(R.id.btnQueueAdd).isEnabled = !busy && canvas.image != null
-        findViewById<Button>(R.id.btnQueueRun).apply { isEnabled = !busy && loaded && queue.isNotEmpty(); text = "Run queue (${queue.size})" }
-        findViewById<Button>(R.id.btnQueueClear).isEnabled = !busy && queue.isNotEmpty()
-        findViewById<TextView>(R.id.txtMotion).text = motionFile()?.let {
-            "Video motion module: ${it.name}" + if (loadedWithMotion) " (loaded)" else " (tap Load while on the Video tab)"
-        } ?: "Video motion module: none"
-        btnTabInpaint.isEnabled = !busy
-        findViewById<Button>(R.id.btnExpand).isEnabled = !busy && hasSrc
-        findViewById<Button>(R.id.btnCreateExpand).isEnabled = !busy && hasSrc
-        btnTabCreate.isEnabled = !busy
-        if (mode == 1) canvas.previewHint = "Tap Source Image to choose a photo"
-        if (mode == 2) canvas.previewHint = "Type a prompt and tap Create"
-        btnCancel.isEnabled = busy && (loaded || downloadingModel)
-        btnSettingsCancel.isEnabled = btnCancel.isEnabled
-        btnSettingsCancel.visibility = if (busy) View.VISIBLE else View.GONE
-        refreshQuickModelBar()
-        val dlBtns = listOf(
-            R.id.btnDlRv6, R.id.btnDlRv51, R.id.btnDlDelib,
-            R.id.btnDlLora, R.id.btnDlMotion, R.id.btnDlDescribe, R.id.btnDlTurnip
-        )
-        for (id in dlBtns) findViewById<Button>(id).isEnabled = !busy
-        refreshDownloadButtonBadges()
-        refreshTurboUi()
-        updateOutputPreview()
-        btnLoadModel.isEnabled = !busy && modelFile != null
-        findViewById<Button>(R.id.btnRestore).apply {
-            visibility = if (mode == 0 || mode == 1) View.VISIBLE else View.GONE
-            isEnabled = !busy
-            text = if (canvas.restoring) "Done restoring" else "Restore original (paint it back)"
-        }
-        findViewById<TextView>(R.id.txtDescribe).text = Describer.missing(this).let { m ->
-            val have = 4 - m.size
-            when (m.size) {
-                0 -> "✓ Describe model: 4/4 ONNX files downloaded & ready"
-                4 -> "Describe model: 0/4 downloaded (needs 4 Florence-2 .onnx files)"
-                else -> "Describe model: $have/4 downloaded (needs ${m.joinToString()})"
-            }
-        }
-        findViewById<Button>(R.id.btnDescribe).text = if (mode == 2) "Describe an image" else "Describe image"
-        findViewById<TextView>(R.id.txtDriver).text = GpuDriver.installed(this)?.let {
-            "GPU driver: ${it.name}" + when {
-                customDriverActive -> " (active)"
-                !prefs.getBoolean("driverEnabled", true) -> " (turned off after a crash)"
-                else -> " (restart the app to use it)"
-            }
-        } ?: ("GPU driver: system" + if (customDriverActive) " (restart the app to apply)" else "")
-        txtLora.text = loraFile?.let { "LoRA: ${it.name}" } ?: "LoRA: none (optional add-on, e.g. an LCM LoRA for 4–8 step runs)"
-        btnSave.isEnabled = !busy && currentResult() != null
-        btnSave.text = if (autoSaved && currentResult() != null) "⬇ Downloaded ✓" else "⬇ Download PNG"
-        btnUseResult.isEnabled = !busy && currentResult() != null
-        btnToggle.isEnabled = canvas.result != null
-        btnToggle.text = if (canvas.showResult) "Original" else "Result"
-        if (mode != 0) {
-            rowResults.visibility = if (createResults.isNotEmpty()) View.VISIBLE else View.GONE
-            if (createResults.isNotEmpty()) {
-                txtResult.text = "Result ${createIndex + 1}/${createResults.size} · seed ${createSeeds[createIndex]}" +
-                    if (mode == 1) " · hold to compare" else ""
-                if (mode == 3) txtResult.text = "Clip: ${createResults.size} frames · seed ${createSeeds.firstOrNull() ?: ""}"
-            }
-        } else rowResults.visibility = if (results.isNotEmpty()) View.VISIBLE else View.GONE
-        if (mode == 0 && results.isNotEmpty()) {
-            txtResult.text = "Result ${resultIndex + 1}/${results.size} · seed ${resultSeeds[resultIndex]}" +
-                if (canvas.showResult) "" else " (showing original)"
-        }
-        if (!busy) btnCancel.text = "Cancel"
-    }
-
-    /** Shows why the app last exited (e.g. killed for low memory) and the tail of that session's log. */
-    private fun showPreviousSession() {
-        val cur = File(filesDir, "session.log")
-        val prev = File(filesDir, "previous.log")
-        if (cur.exists()) { prev.delete(); cur.renameTo(prev) }
-        val lines = mutableListOf<String>()
-        if (Build.VERSION.SDK_INT >= 30) {
-            try {
-                val am = getSystemService(ActivityManager::class.java)
-                am.getHistoricalProcessExitReasons(packageName, 0, 1).firstOrNull()?.let { info ->
-                    val reason = when (info.reason) {
-                        ApplicationExitInfo.REASON_LOW_MEMORY -> "killed by Android for low memory"
-                        ApplicationExitInfo.REASON_CRASH_NATIVE -> "native crash"
-                        ApplicationExitInfo.REASON_CRASH -> "app crash"
-                        ApplicationExitInfo.REASON_ANR -> "not responding (ANR)"
-                        ApplicationExitInfo.REASON_SIGNALED -> "killed by signal ${info.status}"
-                        ApplicationExitInfo.REASON_USER_REQUESTED -> "closed by user"
-                        ApplicationExitInfo.REASON_EXIT_SELF -> "exited normally"
-                        else -> "reason code ${info.reason}"
-                    }
-                    val pssMb = info.pss / 1024
-                    val rssMb = info.rss / 1024
-                    lines += "Last exit: $reason (memory at exit: PSS ${pssMb} MB, RSS ${rssMb} MB)" +
-                        (info.description?.let { " – $it" } ?: "")
-                }
-            } catch (_: Throwable) { }
-        }
-        if (prev.exists()) {
-            val tail = try { prev.readLines().takeLast(40) } catch (_: Throwable) { emptyList() }
-            if (tail.isNotEmpty()) {
-                lines += "--- end of previous session log ---"
-                lines += tail
-                lines += "--- current session ---"
-            }
-        }
-        if (lines.isNotEmpty()) appendLog(lines.joinToString("\n"))
-    }
-
-    /**
-     * ggml reads these when it first sets up the GPU, so they must be set before any
-     * native call. "Safe mode" turns off matrix-core (cooperative matrix), integer-dot and
-     * bfloat16 shaders, which Qualcomm's stock driver often fails to build.
-     */
-    /** Writes any uncaught error to the session log, so the next launch can show what happened. */
-    private fun installCrashLogger() {
-        val previous = Thread.getDefaultUncaughtExceptionHandler()
-        val logFile = File(filesDir, "session.log")
-        Thread.setDefaultUncaughtExceptionHandler { thread, error ->
-            try {
-                val trace = android.util.Log.getStackTraceString(error).lines().take(25).joinToString("\n")
-                logFile.appendText("E APP CRASH on ${thread.name}:\n$trace\n")
-            } catch (_: Throwable) { }
-            previous?.uncaughtException(thread, error)
-        }
-    }
-
-    private var customDriverActive = false
-    private var startupNotes = ""
-
-    /** Opens the installed Turnip driver, if any. Must run before any other native call. */
-    private fun applyGpuDriver() {
-        val p = getSharedPreferences("settings", MODE_PRIVATE)
-        val info = GpuDriver.installed(this) ?: return
-        if (!p.getBoolean("driverEnabled", true)) return
-        if (p.getBoolean("gpuInFlight", false)) {
-            // The app died while this driver was in use: don't load it again automatically.
-            p.edit().putBoolean("driverEnabled", false).apply()
-            startupNotes += "The custom GPU driver was in use when the app closed, so it has been turned off. " +
-                "Tap 'Install Turnip (.zip)' to try another version.\n"
-            return
-        }
-        customDriverActive = try {
-            SdNative.setGpuDriver(applicationInfo.nativeLibraryDir, info.dir.absolutePath, info.library,
-                cacheDir.absolutePath)
-        } catch (t: Throwable) { false }
-        startupNotes += if (customDriverActive) "GPU driver: ${info.name} (custom)\n"
-            else "Custom GPU driver ${info.name} could not be opened; using the system driver.\n"
-    }
-
-    private fun applyGpuEnv() {
-        // Clear anything a library may have queued in the cache folder by earlier builds.
-        try { cacheDir.listFiles()?.forEach { it.deleteRecursively() } } catch (_: Throwable) { }
-        try { android.system.Os.setenv("ORT_DISABLE_TELEMETRY", "1", true) } catch (_: Throwable) { }
-        applyGpuDriver()
-        val safe = getSharedPreferences("settings", MODE_PRIVATE).getBoolean("gpuSafe", true)
-        val flags = listOf("GGML_VK_DISABLE_COOPMAT", "GGML_VK_DISABLE_COOPMAT2",
-            "GGML_VK_DISABLE_INTEGER_DOT_PRODUCT", "GGML_VK_DISABLE_BFLOAT16",
-            "GGML_VK_DISABLE_FUSION", "GGML_VK_DISABLE_MULTI_ADD", "GGML_VK_DISABLE_GRAPH_OPTIMIZE")
-        // Half-precision GPU maths can overflow to NaN on some drivers (grey/black images).
-        val f32 = getSharedPreferences("settings", MODE_PRIVATE).getBoolean("gpuF32", false)
-        try {
-            if (f32) android.system.Os.setenv("GGML_VK_DISABLE_F16", "1", true)
-            else android.system.Os.unsetenv("GGML_VK_DISABLE_F16")
-        } catch (_: Throwable) { }
-        try {
-            for (f in flags) {
-                if (safe) android.system.Os.setenv(f, "1", true) else android.system.Os.unsetenv(f)
-            }
-        } catch (_: Throwable) { }
-    }
-
-    /** Copies the bundled TAESD weights out of the APK once; null if this build has none. */
-    private fun taesdFile(): File? {
-        val out = File(filesDir, "taesd.safetensors")
+    private fun saveBitmapToGallery(bmp: Bitmap, displayName: String): Uri? {
         return try {
-            assets.open("taesd.safetensors").use { input ->
-                if (!out.exists() || out.length() != input.available().toLong()) {
-                    out.outputStream().use { input.copyTo(it) }
+            val cv = ContentValues().apply {
+                put(MediaStore.Images.Media.DISPLAY_NAME, displayName)
+                put(MediaStore.Images.Media.MIME_TYPE, "image/png")
+                put(MediaStore.Images.Media.RELATIVE_PATH, "${Environment.DIRECTORY_PICTURES}/DreamImage")
+                put(MediaStore.Images.Media.IS_PENDING, 1)
+            }
+            val uri = contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, cv) ?: return null
+            contentResolver.openOutputStream(uri)?.use { out ->
+                if (!bmp.compress(Bitmap.CompressFormat.PNG, 100, out)) {
+                    throw IllegalStateException("PNG compress failed")
                 }
             }
-            out
-        } catch (_: Throwable) { null }
-    }
-
-    private fun gpuFailureHint() {
-        if (loadedBackend == "cpu") return
-        appendLog("GPU run failed. Things to try, in order: tick 'GPU safe mode' and restart the app; " +
-            "choose 'GPU + CPU for VAE'; or switch back to CPU. Please send this log.")
-    }
-
-    /** Set while the GPU is in use; if the app dies meanwhile, the next launch falls back to CPU. */
-    private fun markGpuInFlight(on: Boolean) {
-        prefs.edit().putBoolean("gpuInFlight", on).commit()
-    }
-
-    private fun checkGpuCrashMarker() {
-        if (!prefs.getBoolean("gpuInFlight", false)) return
-        markGpuInFlight(false)
-        spinCompute.setSelection(0)
-        prefs.edit().putInt("compute", 0).apply()
-        appendLog("The app closed while using the GPU last time, so it has been switched back to CPU. " +
-            "Copy this log and send it over; you can pick GPU again under Model → Run on.")
-    }
-
-    private fun toast(s: String) = Toast.makeText(this, s, Toast.LENGTH_LONG).show()
-
-    // ---------------------------------------------------------------- Mage UI & quick prompt chips
-
-    private fun styleModeTab(btn: Button, active: Boolean) {
-        btn.setBackgroundResource(if (active) R.drawable.bg_mage_pill_active else R.drawable.bg_mage_pill_inactive)
-        btn.setTextColor(if (active) Color.parseColor("#0B0B0E") else Color.parseColor("#A4A4B0"))
-    }
-
-    private fun updateDenoiseButtons() {
-        val cur = editStrength.text.toString().trim().toFloatOrNull()
-        val pairs = listOf(
-            R.id.btnDenoiseSubtle to 0.45f,
-            R.id.btnDenoiseBalanced to 0.65f,
-            R.id.btnDenoiseStrong to 0.85f,
-            R.id.btnDenoiseFull to 1.0f
-        )
-        for ((id, target) in pairs) {
-            val b = findViewById<Button>(id)
-            val active = cur != null && kotlin.math.abs(cur - target) < 0.03f
-            b.setBackgroundResource(if (active) R.drawable.bg_mage_chip_active else R.drawable.bg_mage_chip)
-            b.setTextColor(if (active) Color.parseColor("#FF8A65") else Color.parseColor("#D0D0DC"))
+            cv.clear()
+            cv.put(MediaStore.Images.Media.IS_PENDING, 0)
+            contentResolver.update(uri, cv, null, null)
+            uri
+        } catch (t: Throwable) {
+            appendLog("Gallery save error: ${t.message}")
+            null
         }
     }
 
-    private data class PromptChip(val label: String, val tag: String)
+    // --------------------------------------------------------- Live CLIP Tokenization & Tamil Chips
+
+    private fun setupPromptChips() {
+        renderCategoryTabs()
+        renderPromptChips()
+        updateTokenViewer()
+    }
+
+    private fun estimateClipTokens(text: String): Pair<Int, List<Pair<String, Int>>> {
+        val clean = text.trim()
+        if (clean.isEmpty()) return 0 to emptyList()
+        val matcher = Regex("""[A-Za-z0-9_'-]+|[^\sA-Za-z0-9_'-]""")
+        val pieces = mutableListOf<Pair<String, Int>>()
+        var total = 0
+        for (m in matcher.findAll(clean)) {
+            val w = m.value
+            val t = when {
+                w.length == 1 && !w[0].isLetterOrDigit() -> 1
+                w.all { it.code < 128 } -> if (w.length <= 7) 1 else ((w.length + 4) / 5)
+                else -> maxOf(1, (w.toByteArray().size + 1) / 2)
+            }
+            pieces += w to t
+            total += t
+        }
+        return total to pieces
+    }
+
+    private fun updateTokenViewer() {
+        val promptText = editPrompt.text.toString()
+        val (posTokens, pieces) = estimateClipTokens(promptText)
+        val hasNonAscii = promptText.any { it.code >= 128 }
+        val chunkLimit = if (posTokens <= 75) 75 else ((posTokens - 1) / 75 + 1) * 75
+        val chunkNum = ((maxOf(1, posTokens) - 1) / 75) + 1
+        val balance = chunkLimit - posTokens
+        val summaryColor = when {
+            hasNonAscii -> Color.parseColor("#FFD580")
+            posTokens > 75 -> Color.parseColor("#F7A8C8")
+            posTokens >= 60 -> Color.parseColor("#FFE082")
+            else -> Color.parseColor("#E6D4C8")
+        }
+        val chunkTag = if (posTokens > 75) " (Chunk $chunkNum)" else ""
+        val warnTag = if (hasNonAscii) " · ⚠ English tags சிறந்தது" else ""
+        txtTokenSummary.text = "Tokens: $posTokens / $chunkLimit$chunkTag · மீதி (Balance): $balance$warnTag"
+        txtTokenSummary.setTextColor(summaryColor)
+        progTokens.max = chunkLimit
+        progTokens.progress = posTokens.coerceAtMost(chunkLimit)
+        progTokens.progressTintList = ColorStateList.valueOf(summaryColor)
+
+        if (layoutTokenViewer.visibility == View.VISIBLE) {
+            val (negTokens, _) = estimateClipTokens(editNegative.text.toString())
+            val negLimit = if (negTokens <= 75) 75 else ((negTokens - 1) / 75 + 1) * 75
+            txtTokenNegSummary.text = "Negative Prompt: $negTokens / $negLimit · மீதி (Balance): ${negLimit - negTokens}"
+            rowTokenPills.removeAllViews()
+            val d = resources.displayMetrics.density
+            var running = 0
+            for ((word, tCount) in pieces) {
+                running += tCount
+                val inChunk1 = running <= 75
+                val pill = TextView(this).apply {
+                    text = if (tCount > 1) "$word (${tCount}t)" else word
+                    textSize = 10.5f
+                    setPadding((7 * d).toInt(), (3 * d).toInt(), (7 * d).toInt(), (3 * d).toInt())
+                    setBackgroundResource(if (inChunk1) R.drawable.bg_mage_chip else R.drawable.bg_mage_chip_active)
+                    setTextColor(Color.parseColor(if (inChunk1) "#F5E8F0" else "#F7A8C8"))
+                    layoutParams = LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.WRAP_CONTENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT
+                    ).apply { marginEnd = (4 * d).toInt() }
+                }
+                rowTokenPills.addView(pill)
+            }
+            if (pieces.isEmpty()) {
+                rowTokenPills.addView(TextView(this).apply {
+                    text = "Prompt box காலியாக உள்ளது — மேலே தமிழ் chips-ஐத் தட்டவும்"
+                    textSize = 10.5f
+                    setTextColor(Color.parseColor("#A48CA8"))
+                })
+            }
+        }
+    }
 
     private fun chipCategories(): LinkedHashMap<String, List<PromptChip>> = linkedMapOf(
         "உடல்வாகு" to listOf(
@@ -2859,7 +1273,7 @@ class MainActivity : Activity() {
             PromptChip("கொழுகொழுப்பான உடல்வாகு", "chubby"),
             PromptChip("சதைப்பற்றான உடல்வாகு", "heavy-set"),
             PromptChip("பெரிய / பருமனான உடல்வாகு", "plus-size"),
-            PromptChip("எடுப்பான உடல்வாகு", "full-figured")
+            PromptChip("எடுப்பான உடல்வாகு", "full-figured"),
         ),
         "வயிறு & தொடை" to listOf(
             PromptChip("தட்டையான வயிறு", "flat belly"),
@@ -2870,7 +1284,7 @@ class MainActivity : Activity() {
             PromptChip("அகன்ற இடுப்பு", "wide hips"),
             PromptChip("பெரிய பின்பகுதி", "big butt"),
             PromptChip("மெலிந்த இடுப்பு", "slimmer waist"),
-            PromptChip("மெலிந்த தொடை", "slender thighs")
+            PromptChip("மெலிந்த தொடை", "slender thighs"),
         ),
         "நிலை & முழு உடல்" to listOf(
             PromptChip("தலை முதல் கால் வரை", "head to foot"),
@@ -2884,7 +1298,7 @@ class MainActivity : Activity() {
             PromptChip("கால் விரித்த நிலை", "legs spread wide"),
             PromptChip("திறந்த கால்கள்", "open legs"),
             PromptChip("மண்டியிட்ட நிலை", "kneeling pose"),
-            PromptChip("வெறும் பாதம்", "bare feet")
+            PromptChip("வெறும் பாதம்", "bare feet"),
         ),
         "மார்பகம்" to listOf(
             PromptChip("பெரிய மார்பகம்", "large breasts"),
@@ -2900,7 +1314,7 @@ class MainActivity : Activity() {
             PromptChip("பெரிய கருவளையம்", "large areola"),
             PromptChip("கருமையான கருவளையம்", "dark areola"),
             PromptChip("இளஞ்சிவப்பு காம்பு", "pink nipples"),
-            PromptChip("உள்ளடங்கிய காம்பு", "inverted nipples")
+            PromptChip("உள்ளடங்கிய காம்பு", "inverted nipples"),
         ),
         "NSFW" to listOf(
             PromptChip("உடை இல்லாமல்", "nude"),
@@ -2908,7 +1322,15 @@ class MainActivity : Activity() {
             PromptChip("தணிக்கை இல்லை", "uncensored"),
             PromptChip("இயற்கை தோல்", "photorealistic skin"),
             PromptChip("இயற்கை வெளிச்சம்", "natural lighting"),
-            PromptChip("துல்லிய உடல் அமைப்பு", "anatomically detailed")
+            PromptChip("துல்லிய உடல் அமைப்பு", "anatomically detailed"),
+        ),
+        "உடை & ஒளி" to listOf(
+            PromptChip("புடவை", "wearing saree"),
+            PromptChip("மழையில் நனைந்த", "wet clothes"),
+            PromptChip("குறைந்த வெளிச்சம்", "moody dim lighting"),
+            PromptChip("மென்மையான வெளிச்சம்", "soft warm lighting"),
+            PromptChip("ஸ்டுடியோ ஒளி", "studio lighting"),
+            PromptChip("இயற்கை புகைப்படம்", "candid raw photo, 8k uhd"),
         ),
         "ஆண்" to listOf(
             PromptChip("தசைப்பிடிப்பான ஆண்", "muscular man"),
@@ -2916,7 +1338,7 @@ class MainActivity : Activity() {
             PromptChip("தடித்த தண்டு", "thick shaft"),
             PromptChip("விறைத்த நிலை", "erect penis"),
             PromptChip("நரம்பு தெரியும்", "veiny"),
-            PromptChip("அகன்ற தோள்பட்டை", "broad shoulders")
+            PromptChip("அகன்ற தோள்பட்டை", "broad shoulders"),
         ),
         "முடி" to listOf(
             PromptChip("இயற்கை அந்தரங்க முடி", "natural pubic hair"),
@@ -2925,119 +1347,9 @@ class MainActivity : Activity() {
             PromptChip("முடி நிறைந்த பிறப்புறுப்பு", "hairy pussy"),
             PromptChip("இயற்கை உடல் முடி", "natural body hair"),
             PromptChip("அக்குள் முடி", "armpit hair"),
-            PromptChip("மார்பு முடி", "chest hair")
-        )
+            PromptChip("மார்பு முடி", "chest hair"),
+        ),
     )
-
-    private fun loadCustomChips(): MutableList<String> {
-        val raw = prefs.getString("custom_prompt_chips", "[]") ?: "[]"
-        val list = mutableListOf<String>()
-        try {
-            val arr = JSONArray(raw)
-            for (i in 0 until arr.length()) {
-                val s = arr.optString(i).trim()
-                if (s.isNotEmpty()) list += s
-            }
-        } catch (_: Throwable) { }
-        return list
-    }
-
-    private fun saveCustomChips(list: List<String>) {
-        val arr = JSONArray()
-        list.forEach { arr.put(it) }
-        prefs.edit().putString("custom_prompt_chips", arr.toString()).apply()
-    }
-
-    private fun setupPromptChips() {
-        renderCategoryTabs()
-        renderPromptChips()
-        updateDenoiseButtons()
-        updateTokenViewer()
-    }
-
-    private fun estimateClipTokens(text: String): Pair<Int, List<Pair<String, Int>>> {
-        val clean = text.trim()
-        if (clean.isEmpty()) return 0 to emptyList()
-        val matcher = Regex("""[A-Za-z0-9']+|[.,!?;:\-()/\[\]]|[^\sA-Za-z0-9.,!?;:\-()/\[\]']+""")
-        val pieces = mutableListOf<Pair<String, Int>>()
-        var total = 0
-        for (m in matcher.findAll(clean)) {
-            val w = m.value
-            val t = when {
-                w.length == 1 && !w[0].isLetterOrDigit() -> 1
-                w.all { it.code < 128 } -> {
-                    if (w.length <= 7) 1 else ((w.length + 4) / 5)
-                }
-                else -> maxOf(1, (w.toByteArray().size + 1) / 2)
-            }
-            pieces += w to t
-            total += t
-        }
-        return total to pieces
-    }
-
-    private fun updateTokenViewer() {
-        val txtSummary = findViewById<TextView>(R.id.txtTokenSummary) ?: return
-        val prog = findViewById<ProgressBar>(R.id.progTokens) ?: return
-        val txtNeg = findViewById<TextView>(R.id.txtTokenNegSummary)
-        val rowPills = findViewById<LinearLayout>(R.id.rowTokenPills)
-        val viewer = findViewById<View>(R.id.layoutTokenViewer)
-
-        val promptText = editPrompt.text.toString()
-        val (posTokens, pieces) = estimateClipTokens(promptText)
-        val hasNonAscii = promptText.any { it.code >= 128 }
-        val chunkLimit = if (posTokens <= 75) 75 else ((posTokens - 1) / 75 + 1) * 75
-        val chunkNum = ((maxOf(1, posTokens) - 1) / 75) + 1
-        val balance = chunkLimit - posTokens
-
-        val summaryColor = when {
-            hasNonAscii -> Color.parseColor("#FFB74D")
-            posTokens > 75 -> Color.parseColor("#FF8A65")
-            posTokens >= 60 -> Color.parseColor("#FFD54F")
-            else -> Color.parseColor("#80CBC4")
-        }
-        val chunkTag = if (posTokens > 75) " (Chunk $chunkNum)" else ""
-        val warnTag = if (hasNonAscii) " · ⚠ English tags சிறந்தது" else ""
-        txtSummary.text = "Tokens: $posTokens / $chunkLimit$chunkTag · மீதி (Balance): $balance$warnTag"
-        txtSummary.setTextColor(summaryColor)
-
-        prog.max = chunkLimit
-        prog.progress = posTokens.coerceAtMost(chunkLimit)
-        prog.progressTintList = android.content.res.ColorStateList.valueOf(summaryColor)
-
-        if (viewer != null && viewer.visibility == View.VISIBLE && rowPills != null) {
-            val (negTokens, _) = estimateClipTokens(editNegative.text.toString())
-            val negLimit = if (negTokens <= 75) 75 else ((negTokens - 1) / 75 + 1) * 75
-            txtNeg?.text = "Negative Prompt: $negTokens / $negLimit · மீதி (Balance): ${negLimit - negTokens}"
-
-            rowPills.removeAllViews()
-            val d = resources.displayMetrics.density
-            var running = 0
-            for ((word, tCount) in pieces) {
-                running += tCount
-                val inChunk1 = running <= 75
-                val pill = TextView(this).apply {
-                    text = if (tCount > 1) "$word (${tCount}t)" else word
-                    textSize = 10.5f
-                    setPadding((7 * d).toInt(), (3 * d).toInt(), (7 * d).toInt(), (3 * d).toInt())
-                    setBackgroundResource(if (inChunk1) R.drawable.bg_mage_chip else R.drawable.bg_mage_chip_active)
-                    setTextColor(if (inChunk1) Color.parseColor("#B2DFDB") else Color.parseColor("#FFAB91"))
-                    layoutParams = LinearLayout.LayoutParams(
-                        LinearLayout.LayoutParams.WRAP_CONTENT,
-                        LinearLayout.LayoutParams.WRAP_CONTENT
-                    ).apply { marginEnd = (4 * d).toInt() }
-                }
-                rowPills.addView(pill)
-            }
-            if (pieces.isEmpty()) {
-                rowPills.addView(TextView(this).apply {
-                    text = "Prompt box காலியாக உள்ளது — மேலே தமிழ் chips-ஐத் தட்டவும்"
-                    textSize = 10.5f
-                    setTextColor(Color.parseColor("#8E8E9A"))
-                })
-            }
-        }
-    }
 
     private fun renderCategoryTabs() {
         rowPromptCategories.removeAllViews()
@@ -3049,9 +1361,9 @@ class MainActivity : Activity() {
                 text = cat
                 isAllCaps = false
                 textSize = 11f
-                setPadding((10 * d).toInt(), 0, (10 * d).toInt(), 0)
+                setPadding((11 * d).toInt(), 0, (11 * d).toInt(), 0)
                 setBackgroundResource(if (active) R.drawable.bg_mage_pill_active else R.drawable.bg_mage_pill_inactive)
-                setTextColor(if (active) Color.parseColor("#0B0B0E") else Color.parseColor("#B0B0BC"))
+                setTextColor(Color.parseColor(if (active) "#160B18" else "#C2ADC9"))
                 layoutParams = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.WRAP_CONTENT,
                     (30 * d).toInt()
@@ -3088,7 +1400,7 @@ class MainActivity : Activity() {
             textSize = 12f
             setPadding((12 * d).toInt(), 0, (12 * d).toInt(), 0)
             setBackgroundResource(R.drawable.bg_mage_chip_active)
-            setTextColor(Color.parseColor("#FF8A65"))
+            setTextColor(Color.parseColor("#F7A8C8"))
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT,
                 (34 * d).toInt()
@@ -3107,7 +1419,7 @@ class MainActivity : Activity() {
                 textSize = 12f
                 setPadding((12 * d).toInt(), 0, (12 * d).toInt(), 0)
                 setBackgroundResource(if (isOn) R.drawable.bg_mage_chip_active else R.drawable.bg_mage_chip)
-                setTextColor(if (isOn) Color.parseColor("#FF8A65") else Color.parseColor("#E2E2EC"))
+                setTextColor(Color.parseColor(if (isOn) "#F7A8C8" else "#F2E6EE"))
                 layoutParams = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.WRAP_CONTENT,
                     (34 * d).toInt()
@@ -3115,12 +1427,11 @@ class MainActivity : Activity() {
                 setOnClickListener { togglePromptTag(item.tag) }
                 if (isCustom) {
                     setOnLongClickListener {
-                        android.app.AlertDialog.Builder(this@MainActivity)
+                        AlertDialog.Builder(this@MainActivity)
                             .setTitle("Remove custom chip?")
-                            .setMessage("Delete '${item.label}' from custom chips?")
+                            .setMessage("Delete '${item.label}'?")
                             .setPositiveButton("Delete") { _, _ ->
-                                val list = loadCustomChips().filterNot { it.equals(item.tag, ignoreCase = true) }
-                                saveCustomChips(list)
+                                saveCustomChips(loadCustomChips().filterNot { it.equals(item.tag, ignoreCase = true) })
                                 renderPromptChips()
                             }
                             .setNegativeButton("Cancel", null)
@@ -3140,22 +1451,37 @@ class MainActivity : Activity() {
             .filter { it.isNotEmpty() }
             .toMutableList()
         val idx = parts.indexOfFirst { it.equals(tag, ignoreCase = true) }
-        if (idx >= 0) {
-            parts.removeAt(idx)
-        } else {
-            parts.add(tag)
-        }
+        if (idx >= 0) parts.removeAt(idx) else parts.add(tag)
         val updated = parts.joinToString(", ")
         editPrompt.setText(updated)
         editPrompt.setSelection(updated.length)
     }
 
+    private fun loadCustomChips(): MutableList<String> {
+        val raw = prefs.getString("custom_prompt_chips", "[]") ?: "[]"
+        val list = mutableListOf<String>()
+        try {
+            val arr = JSONArray(raw)
+            for (i in 0 until arr.length()) {
+                val s = arr.optString(i).trim()
+                if (s.isNotEmpty()) list += s
+            }
+        } catch (_: Throwable) { }
+        return list
+    }
+
+    private fun saveCustomChips(list: List<String>) {
+        val arr = JSONArray()
+        list.forEach { arr.put(it) }
+        prefs.edit().putString("custom_prompt_chips", arr.toString()).apply()
+    }
+
     private fun askAddCustomChip() {
         val input = EditText(this).apply {
-            hint = "Enter prompt tag, e.g. curvy, thick hair"
+            hint = "Enter prompt tag, e.g. curvy, smiling"
             setSingleLine()
         }
-        android.app.AlertDialog.Builder(this)
+        AlertDialog.Builder(this)
             .setTitle("Add custom prompt chip")
             .setView(input)
             .setPositiveButton("Save") { _, _ ->
@@ -3167,655 +1493,142 @@ class MainActivity : Activity() {
                     saveCustomChips(list)
                 }
                 renderPromptChips()
-                toast("Added '$tag' (long-press to remove)")
+                toast("Added '$tag'")
             }
             .setNegativeButton("Cancel", null)
             .show()
     }
 
-    // ---------------------------------------------------------------- Output Preview, Zoom & Settings Screen
+    // --------------------------------------------------------- GPU Env, Logging & Utilities
 
-    private fun showSettingsScreen(show: Boolean) {
-        screenSettings.visibility = if (show) View.VISIBLE else View.GONE
-        screenHome.visibility = if (show) View.GONE else View.VISIBLE
-        if (!show) savePrefs()
-        updateUi()
-    }
-
-    private fun updateOutputPreview() {
-        val res = currentResult()
-        if (res == null) {
-            cardOutput.visibility = View.GONE
-            imgOutputPreview.setImageDrawable(null)
+    private fun applyGpuDriver() {
+        val p = prefs
+        val info = GpuDriver.installed(this) ?: return
+        if (!p.getBoolean("driverEnabled", true)) return
+        if (p.getBoolean("gpuInFlight", false)) {
+            p.edit().putBoolean("driverEnabled", false).apply()
+            startupNotes += "Turnip GPU driver disabled after previous crash. Re-install or remove in Settings.\n"
             return
         }
-        cardOutput.visibility = View.VISIBLE
-        val orig = if (mode == 0) canvas.image else (stylizeSource ?: canvas.image)
-        val shown = if (comparingOutput && orig != null) orig else res
-        imgOutputPreview.setImageBitmap(shown)
-        btnCompareOutput.text = if (comparingOutput) "Showing: Original" else "Before / After"
-        btnCompareOutput.setBackgroundResource(if (comparingOutput) R.drawable.bg_mage_chip_active else R.drawable.bg_mage_chip)
-    }
-
-    private fun showZoomOutputDialog() {
-        val res = currentResult() ?: return
-        val orig = if (mode == 0) canvas.image else (stylizeSource ?: canvas.image)
-        var showOrig = false
-
-        val dlg = Dialog(this, android.R.style.Theme_Black_NoTitleBar_Fullscreen)
-        val root = FrameLayout(this).apply {
-            setBackgroundColor(Color.parseColor("#08080A"))
-        }
-        val zoomView = ZoomImageView(this).apply {
-            bitmap = res
-        }
-        root.addView(zoomView, FrameLayout.LayoutParams(
-            FrameLayout.LayoutParams.MATCH_PARENT,
-            FrameLayout.LayoutParams.MATCH_PARENT
-        ))
-
-        val d = resources.displayMetrics.density
-        val topBar = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding((12 * d).toInt(), (14 * d).toInt(), (12 * d).toInt(), (10 * d).toInt())
-            setBackgroundColor(Color.parseColor("#AA0B0B0E"))
-        }
-        val hint = TextView(this).apply {
-            text = "Pinch to zoom · Double-tap"
-            textSize = 12f
-            setTextColor(Color.parseColor("#CCCCCC"))
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-        }
-        val btnClose = Button(this).apply {
-            text = "✕ Close"
-            isAllCaps = false
-            textSize = 12f
-            setTextColor(Color.WHITE)
-            setBackgroundResource(R.drawable.bg_mage_btn_secondary)
-            setOnClickListener { dlg.dismiss() }
-        }
-        topBar.addView(hint)
-        topBar.addView(btnClose)
-        root.addView(topBar, FrameLayout.LayoutParams(
-            FrameLayout.LayoutParams.MATCH_PARENT,
-            FrameLayout.LayoutParams.WRAP_CONTENT,
-            Gravity.TOP
-        ))
-
-        val botBar = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            setPadding((12 * d).toInt(), (10 * d).toInt(), (12 * d).toInt(), (14 * d).toInt())
-            setBackgroundColor(Color.parseColor("#CC141418"))
-        }
-        val btnCmp = Button(this).apply {
-            text = "Before / After"
-            isAllCaps = false
-            textSize = 13f
-            setTextColor(Color.WHITE)
-            setBackgroundResource(R.drawable.bg_mage_btn_secondary)
-            layoutParams = LinearLayout.LayoutParams(0, (44 * d).toInt(), 1f).apply { marginEnd = (8 * d).toInt() }
-            setOnClickListener {
-                if (orig == null) return@setOnClickListener
-                showOrig = !showOrig
-                zoomView.bitmap = if (showOrig) orig else res
-                text = if (showOrig) "Showing Original" else "Before / After"
-            }
-        }
-        val btnDl = Button(this).apply {
-            text = "⬇ Download PNG"
-            isAllCaps = false
-            textSize = 13f
-            setTextColor(Color.parseColor("#0B0B0E"))
-            setBackgroundResource(R.drawable.bg_mage_btn_primary)
-            layoutParams = LinearLayout.LayoutParams(0, (44 * d).toInt(), 1f)
-            setOnClickListener { saveResult() }
-        }
-        botBar.addView(btnCmp)
-        botBar.addView(btnDl)
-        root.addView(botBar, FrameLayout.LayoutParams(
-            FrameLayout.LayoutParams.MATCH_PARENT,
-            FrameLayout.LayoutParams.WRAP_CONTENT,
-            Gravity.BOTTOM
-        ))
-
-        dlg.setContentView(root)
-        dlg.show()
-    }
-
-    // ---------------------------------------------------------------- In-app Model Auto-Downloader (All Models)
-
-    private fun onCheckpointDownloadOrSelect(spec: ModelDownloader.Spec) {
-        if (busy) return
-        if (ModelDownloader.isDownloaded(this, spec)) {
-            val f = ModelDownloader.targetFile(this, spec)
-            modelFile = f
-            savePrefs()
-            updateUi()
-            android.app.AlertDialog.Builder(this)
-                .setTitle("✓ Already Downloaded")
-                .setMessage("${spec.title} is already saved inside the app (${ModelStore.gb(f.length())}).\n\nLoad it into memory now?")
-                .setPositiveButton("Load Model") { _, _ -> loadModel() }
-                .setNegativeButton("Keep Selected", null)
-                .show()
+        customDriverActive = try {
+            SdNative.setGpuDriver(applicationInfo.nativeLibraryDir, info.dir.absolutePath, info.library, cacheDir.absolutePath)
+        } catch (_: Throwable) { false }
+        startupNotes += if (customDriverActive) {
+            "GPU driver: ${info.name} (custom Turnip active)\n"
         } else {
-            confirmDownloadSpec(spec)
+            "Custom GPU driver ${info.name} could not be loaded; using system Vulkan driver.\n"
         }
     }
 
-    private fun refreshDownloadButtonBadges() {
-        fun styleCheckpointBtn(id: Int, spec: ModelDownloader.Spec, shortName: String, sizeLabel: String, primaryDefault: Boolean) {
-            val btn = findViewById<Button>(id)
-            val downloaded = ModelDownloader.isDownloaded(this, spec)
-            val part = ModelDownloader.partBytes(this, spec)
-            val isSelected = modelFile?.name == spec.fileName
-            btn.text = when {
-                downloaded && isSelected && loadedModelName == spec.fileName -> "✓ Loaded: $shortName ($sizeLabel)"
-                downloaded && isSelected -> "✓ Downloaded · Selected: $shortName (Tap to Load)"
-                downloaded -> "✓ Downloaded: $shortName ($sizeLabel · Tap to Select)"
-                part > 1024 * 1024 -> "⏯ Resume: $shortName (${ModelStore.gb(part)} saved)"
-                else -> "⬇ Auto-Download: $shortName ($sizeLabel)"
+    private fun applyGpuEnv() {
+        try { cacheDir.listFiles()?.forEach { it.deleteRecursively() } } catch (_: Throwable) { }
+        try { android.system.Os.setenv("ORT_DISABLE_TELEMETRY", "1", true) } catch (_: Throwable) { }
+        applyGpuDriver()
+        val safe = prefs.getBoolean("gpuSafe", true)
+        val f32 = prefs.getBoolean("gpuF32", false)
+        val flags = listOf(
+            "GGML_VK_DISABLE_COOPMAT",
+            "GGML_VK_DISABLE_COOPMAT2",
+            "GGML_VK_DISABLE_INTEGER_DOT_PRODUCT",
+            "GGML_VK_DISABLE_BFLOAT16",
+            "GGML_VK_DISABLE_FUSION",
+            "GGML_VK_DISABLE_MULTI_ADD",
+            "GGML_VK_DISABLE_GRAPH_OPTIMIZE",
+        )
+        try {
+            if (f32) android.system.Os.setenv("GGML_VK_DISABLE_F16", "1", true)
+            else android.system.Os.unsetenv("GGML_VK_DISABLE_F16")
+            for (f in flags) {
+                if (safe) android.system.Os.setenv(f, "1", true) else android.system.Os.unsetenv(f)
             }
-            btn.setBackgroundResource(
-                when {
-                    downloaded -> R.drawable.bg_mage_chip_active
-                    primaryDefault -> R.drawable.bg_mage_btn_primary
-                    else -> R.drawable.bg_mage_btn_secondary
-                }
-            )
-            btn.setTextColor(if (!downloaded && primaryDefault) 0xFF160912.toInt() else 0xFFFFF8FC.toInt())
-        }
-
-        styleCheckpointBtn(R.id.btnDlRv6, ModelDownloader.checkpoints[0], "Realistic Vision V6.0 Inpaint", "1.99 GB", true)
-        styleCheckpointBtn(R.id.btnDlRv51, ModelDownloader.checkpoints[1], "Realistic Vision V5.1 Inpaint", "1.99 GB", false)
-        styleCheckpointBtn(R.id.btnDlDelib, ModelDownloader.checkpoints[2], "Deliberate v6 Inpaint", "1.99 GB", false)
-
-        findViewById<Button>(R.id.btnDlLora).apply {
-            val spec = ModelDownloader.lcmLora
-            val downloaded = ModelDownloader.isDownloaded(this@MainActivity, spec)
-            val part = ModelDownloader.partBytes(this@MainActivity, spec)
-            text = when {
-                downloaded -> "✓ Downloaded: LCM LoRA SD 1.5 (128 MB · Ready)"
-                part > 512 * 1024 -> "⏯ Resume: LCM LoRA (${part / (1024 * 1024)} MB / 128 MB)"
-                else -> "⬇ Auto-Download: LCM LoRA SD 1.5 (128 MB)"
-            }
-            setBackgroundResource(if (downloaded) R.drawable.bg_mage_chip_active else R.drawable.bg_mage_btn_secondary)
-        }
-
-        findViewById<Button>(R.id.btnDlMotion).apply {
-            val spec = ModelDownloader.motionModule
-            val downloaded = ModelDownloader.isDownloaded(this@MainActivity, spec)
-            val part = ModelDownloader.partBytes(this@MainActivity, spec)
-            text = when {
-                downloaded -> "✓ Downloaded: AnimateDiff v3 Motion (1.56 GB · Ready)"
-                part > 1024 * 1024 -> "⏯ Resume: AnimateDiff v3 (${ModelStore.gb(part)} saved)"
-                else -> "⬇ Auto-Download: AnimateDiff v3 Motion Module (1.56 GB)"
-            }
-            setBackgroundResource(if (downloaded) R.drawable.bg_mage_chip_active else R.drawable.bg_mage_btn_secondary)
-        }
-
-        findViewById<Button>(R.id.btnDlDescribe).apply {
-            val have = ModelDownloader.describeDownloadedCount(this@MainActivity)
-            val dir = File(filesDir, "describe")
-            val partial = ModelDownloader.describeFiles.any { ModelDownloader.partBytes(this@MainActivity, it, dir) > 256 * 1024 }
-            text = when {
-                have == ModelDownloader.describeFiles.size -> "✓ Downloaded: Florence-2 Describe (4/4 files · Ready)"
-                have > 0 || partial -> "⏯ Resume: Florence-2 Describe ($have/4 files saved · 262 MB)"
-                else -> "⬇ Auto-Download: Florence-2 Describe Bundle (4 files · 262 MB)"
-            }
-            setBackgroundResource(if (have == ModelDownloader.describeFiles.size) R.drawable.bg_mage_chip_active else R.drawable.bg_mage_btn_secondary)
-        }
-
-        findViewById<Button>(R.id.btnDlTurnip).apply {
-            val installed = GpuDriver.installed(this@MainActivity)
-            text = if (installed != null)
-                "✓ Installed: ${installed.name} (Tap to Reinstall)"
-            else
-                "⬇ Auto-Download: Mesa Turnip Adreno Driver v26 R8 (3.3 MB)"
-            setBackgroundResource(if (installed != null) R.drawable.bg_mage_chip_active else R.drawable.bg_mage_btn_secondary)
-        }
+        } catch (_: Throwable) { }
     }
 
-    private fun findLcmLoraFile(): File? {
-        val exact = ModelDownloader.targetFile(this, ModelDownloader.lcmLora)
-        if (ModelDownloader.isDownloaded(this, ModelDownloader.lcmLora)) return exact
-        return ModelStore.dir(this, "loras").listFiles()?.firstOrNull {
-            it.isFile && it.name.contains("lcm", ignoreCase = true) && it.length() > 1_000_000L
-        }
+    private fun markGpuInFlight(on: Boolean) {
+        prefs.edit().putBoolean("gpuInFlight", on).commit()
     }
 
-    private fun shortModelLabel(fileName: String): String = when {
-        fileName.contains("V6.0", ignoreCase = true) -> "RV 6.0 Inpaint"
-        fileName.contains("V5.1", ignoreCase = true) -> "RV 5.1 Inpaint"
-        fileName.contains("Deliberate", ignoreCase = true) -> "Deliberate v6 Inpaint"
-        else -> fileName.substringBeforeLast('.')
+    private fun checkGpuCrashMarker() {
+        if (!prefs.getBoolean("gpuInFlight", false)) return
+        markGpuInFlight(false)
+        spinCompute.setSelection(0)
+        prefs.edit().putInt("compute", 0).apply()
+        appendLog("App closed while GPU was running last time; switched Compute to CPU for safety.")
     }
 
-    private fun refreshQuickModelBar() {
-        val loaded = loadedModelName != null
-        val stepsTxt = editSteps.text.toString().ifBlank { "20" }
-        val devTxt = if (loadedBackend == "cpu") "CPU" else "GPU"
-        val modeTag = if (turboEnabled) "Turbo ${stepsTxt}st" else "${stepsTxt}st"
-        txtModelQuick.text = when {
-            loaded -> "✓ ${shortModelLabel(loadedModelName!!)} · $modeTag · $devTxt"
-            modelFile != null -> "⚠ ${shortModelLabel(modelFile!!.name)} (Tap Load)"
-            else -> "No model · Tap Get / Settings"
-        }
-        btnQuickLoad.isEnabled = !busy
-        when {
-            loaded -> {
-                btnQuickLoad.text = "Switch"
-                btnQuickLoad.setBackgroundResource(R.drawable.bg_mage_chip)
-                btnQuickLoad.setTextColor(0xFFF7A8C8.toInt())
-            }
-            modelFile != null -> {
-                btnQuickLoad.text = "Load"
-                btnQuickLoad.setBackgroundResource(R.drawable.bg_mage_btn_primary)
-                btnQuickLoad.setTextColor(0xFF160912.toInt())
-            }
-            else -> {
-                btnQuickLoad.text = "Get"
-                btnQuickLoad.setBackgroundResource(R.drawable.bg_mage_btn_primary)
-                btnQuickLoad.setTextColor(0xFF160912.toInt())
-            }
-        }
+    private fun gpuFailureHint() {
+        appendLog("Tip: If Vulkan fails on your GPU, enable 'GPU Safe Mode' in Settings or switch Compute to 'GPU + CPU VAE' or 'CPU'.")
     }
 
-    private fun onQuickLoadClicked() {
-        if (busy) return
-        when {
-            modelFile == null -> showDownloadModelDialog()
-            loadedModelName == null -> loadModel()
-            else -> showQuickModelDialog()
-        }
-    }
-
-    private fun showQuickModelDialog() {
-        if (busy) return
-        val localModels = ModelStore.library(this)
-        if (localModels.isEmpty()) {
-            showDownloadModelDialog()
-            return
-        }
-        val names = localModels.map { f ->
-            val tag = if (loadedModelName == f.name) " ✓ Loaded"
-            else if (modelFile?.absolutePath == f.absolutePath) " (Selected)"
-            else ""
-            "${shortModelLabel(f.name)} (${ModelStore.gb(f.length())})$tag"
-        }.toTypedArray()
-        val selectedIdx = localModels.indexOfFirst { it.absolutePath == modelFile?.absolutePath }.coerceAtLeast(0)
-        var chosenIdx = selectedIdx
-        val stepsTxt = editSteps.text.toString().ifBlank { "20" }
-        val cfgTxt = editCfg.text.toString().ifBlank { "7" }
-        val sizeTxt = (spinSize.selectedItem as? Choice)?.label ?: "512"
-        val computeTxt = (spinCompute.selectedItem as? Choice)?.label ?: "CPU"
-
-        android.app.AlertDialog.Builder(this)
-            .setTitle("Active Run Model ($stepsTxt steps · CFG $cfgTxt · ${sizeTxt}px · $computeTxt)")
-            .setSingleChoiceItems(names, selectedIdx) { _, which -> chosenIdx = which }
-            .setPositiveButton("Load Selected") { _, _ ->
-                modelFile = localModels[chosenIdx]
-                savePrefs()
-                updateUi()
-                loadModel()
-            }
-            .setNeutralButton("⚙ Settings") { _, _ -> showSettingsScreen(true) }
-            .setNegativeButton("Close", null)
-            .show()
-    }
-
-    private fun showQuickLogDialog() {
-        val text = if (logBuffer.isEmpty()) "No logs recorded yet in this session."
-        else logBuffer.toString().lines().takeLast(120).joinToString("\n")
-        val tv = TextView(this).apply {
-            this.text = text
-            textSize = 11f
-            typeface = android.graphics.Typeface.MONOSPACE
-            setTextColor(0xFFEAE2F0.toInt())
-            setPadding(36, 24, 36, 24)
-            setTextIsSelectable(true)
-        }
-        val sv = android.widget.ScrollView(this).apply {
-            setBackgroundColor(0xFF120C16.toInt())
-            addView(tv)
-        }
-        val builder = android.app.AlertDialog.Builder(this)
-            .setTitle("Session & Error Log")
-            .setView(sv)
-            .setPositiveButton("Copy Log") { _, _ ->
-                val cm = getSystemService(ClipboardManager::class.java)
-                cm.setPrimaryClip(ClipData.newPlainText("Inpaint SD log", logBuffer.toString()))
-                toast("Log copied")
-            }
-            .setNegativeButton("Close", null)
-        if (!busy && modelFile != null && loadedBackend != "cpu") {
-            builder.setNeutralButton("Switch to CPU & Load") { _, _ ->
-                spinCompute.setSelection(0)
-                savePrefs()
-                loadModel()
-            }
-        }
-        builder.show()
-    }
-
-    private fun refreshTurboUi() {
-        val hasLcm = findLcmLoraFile() != null
-        btnTurbo.isEnabled = !busy
-        chkTurbo.isEnabled = !busy
-        syncingTurbo = true
-        chkTurbo.isChecked = turboEnabled
-        syncingTurbo = false
-        if (turboEnabled) {
-            btnTurbo.text = if (hasLcm) "⚡ Turbo 8st" else "⚡ Turbo 10st"
-            btnTurbo.setBackgroundResource(R.drawable.bg_mage_pill_active)
-            btnTurbo.setTextColor(0xFF160912.toInt())
-        } else {
-            btnTurbo.text = "⚡ Turbo: OFF"
-            btnTurbo.setBackgroundResource(R.drawable.bg_mage_chip)
-            btnTurbo.setTextColor(0xFFF7A8C8.toInt())
-        }
-    }
-
-    private fun toggleTurbo(fromUser: Boolean) {
-        if (!turboEnabled) {
-            // Backup current Quality settings before switching into Turbo
-            prefs.edit()
-                .putString("preTurboSteps", editSteps.text.toString())
-                .putString("preTurboCfg", editCfg.text.toString())
-                .putInt("preTurboSampler", spinSampler.selectedItemPosition)
-                .putInt("preTurboScheduler", spinScheduler.selectedItemPosition)
-                .putInt("preTurboSize", spinSize.selectedItemPosition)
-                .putBoolean("preTurboFastVae", chkFastVae.isChecked)
-                .putBoolean("preTurboFlash", chkFlash.isChecked)
-                .putString("preTurboLoraPath", loraFile?.absolutePath ?: "")
-                .putString("preTurboLoraStrength", editLoraStrength.text.toString())
-                .apply()
-
-            turboEnabled = true
-            val lcm = findLcmLoraFile()
-            val size512 = sizes.indexOfFirst { it.value == 512 }.coerceAtLeast(0)
-            chkFlash.isChecked = true
-            spinSize.setSelection(size512)
-
-            if (lcm != null) {
-                loraFile = lcm
-                editLoraStrength.setText("0.9")
-                val lcmSampler = samplers.indexOfFirst { it.label == "LCM" }.coerceAtLeast(0)
-                val lcmSched = schedulers.indexOfFirst { it.label == "LCM" }.coerceAtLeast(0)
-                spinSampler.setSelection(lcmSampler)
-                spinScheduler.setSelection(lcmSched)
-                editSteps.setText("8")
-                editCfg.setText("1.6")
-                savePrefs()
-                updateUi()
-                txtStatus.text = "⚡ Turbo ON: LCM LoRA · 8 steps · CFG 1.6 · 512px"
-                appendLog("Turbo ON: LCM LoRA @ 0.9, 8 steps, CFG 1.6, 512px.")
-                if (fromUser) toast("⚡ Turbo ON (8 steps · CFG 1.6 · 512px)")
-            } else {
-                spinSampler.setSelection(0) // Euler a
-                spinScheduler.setSelection(2) // Karras
-                editSteps.setText("10")
-                editCfg.setText("6.0")
-                savePrefs()
-                updateUi()
-                txtStatus.text = "⚡ Turbo ON: 10 steps · 512px (~2x faster)"
-                appendLog("Turbo ON: 10 steps, CFG 6.0, 512px.")
-                if (fromUser && !isFinishing && !isDestroyed) {
-                    android.app.AlertDialog.Builder(this)
-                        .setTitle("⚡ Turbo Mode ON (10 Steps · 512px)")
-                        .setMessage(
-                            "2x Faster Turbo is active right now!\n\n" +
-                            "Want 8-Step LCM Turbo? Download LCM LoRA (128 MB) once."
-                        )
-                        .setPositiveButton("Download LCM LoRA (128 MB)") { _, _ ->
-                            confirmDownloadSpec(ModelDownloader.lcmLora)
-                        }
-                        .setNegativeButton("Use 10-Step Turbo", null)
-                        .show()
+    private fun taesdFile(): File? {
+        val out = File(filesDir, "taesd.safetensors")
+        return try {
+            assets.open("taesd.safetensors").use { input ->
+                if (!out.exists() || out.length() != input.available().toLong()) {
+                    out.outputStream().use { input.copyTo(it) }
                 }
             }
-        } else {
-            turboEnabled = false
-            editSteps.setText(prefs.getString("preTurboSteps", "20"))
-            editCfg.setText(prefs.getString("preTurboCfg", "7"))
-            spinSampler.setSelection(prefs.getInt("preTurboSampler", 0).coerceIn(0, samplers.size - 1))
-            spinScheduler.setSelection(prefs.getInt("preTurboScheduler", 2).coerceIn(0, schedulers.size - 1))
-            spinSize.setSelection(prefs.getInt("preTurboSize", 1).coerceIn(0, sizes.size - 1))
-            chkFastVae.isChecked = prefs.getBoolean("preTurboFastVae", false)
-            chkFlash.isChecked = prefs.getBoolean("preTurboFlash", true)
-            val oldLora = prefs.getString("preTurboLoraPath", "") ?: ""
-            loraFile = if (oldLora.isNotEmpty() && !oldLora.contains("lcm", ignoreCase = true) && File(oldLora).exists()) File(oldLora) else null
-            editLoraStrength.setText(prefs.getString("preTurboLoraStrength", "1.0"))
-            savePrefs()
-            updateUi()
-            txtStatus.text = "Quality mode restored (Steps ${editSteps.text} · Size ${(spinSize.selectedItem as Choice).label})"
-            appendLog("Turbo OFF: restored Quality settings.")
-            if (fromUser) toast("Turbo OFF · Quality mode restored")
-        }
+            out
+        } catch (_: Throwable) { null }
     }
 
-    private fun showDownloadModelDialog() {
-        if (busy) return
-        val specs = ModelDownloader.checkpoints
-        val labels = specs.map { "${it.title}\n${it.subtitle}" }.toTypedArray()
-        var chosen = 0
-        android.app.AlertDialog.Builder(this)
-            .setTitle("Download SD 1.5 Inpaint Model (Offline · No Filter)")
-            .setSingleChoiceItems(labels, 0) { _, which -> chosen = which }
-            .setPositiveButton("Next") { _, _ -> confirmDownloadSpec(specs[chosen]) }
-            .setNeutralButton("Open Settings") { _, _ -> showSettingsScreen(true) }
-            .setNegativeButton("Cancel", null)
-            .show()
-    }
-
-    private fun confirmDownloadSpec(spec: ModelDownloader.Spec) {
-        if (busy) return
-        val useMirror = chkUseMirror.isChecked
-        val dir = if (spec.id == "turnip_v840") File(filesDir, "tmp_dl") else ModelStore.dir(this, spec.folder)
-        val part = File(dir, "${spec.fileName}.part")
-        val resumeNote = if (part.exists() && part.length() > 1024 * 1024) {
-            "\n• Resuming from ${ModelStore.gb(part.length())}"
-        } else ""
-        val sizeStr = if (spec.approxBytes >= 1_000_000_000L) ModelStore.gb(spec.approxBytes) else "${spec.approxBytes / (1024 * 1024)} MB"
-        android.app.AlertDialog.Builder(this)
-            .setTitle("Download Permission")
-            .setMessage(
-                "Allow downloading ${spec.title} (~$sizeStr) over your Internet connection?\n\n" +
-                "• ${spec.subtitle}\n" +
-                "• Runs 100% offline once downloaded" +
-                resumeNote
-            )
-            .setPositiveButton("OK · Auto Download") { _, _ ->
-                startSpecDownload(spec, useMirror)
-            }
-            .setNegativeButton("Cancel", null)
-            .show()
-    }
-
-    private fun confirmDownloadDescribe() {
-        if (busy) return
-        val useMirror = chkUseMirror.isChecked
-        android.app.AlertDialog.Builder(this)
-            .setTitle("Download Permission")
-            .setMessage(
-                "Allow downloading Florence-2 Describe Model (4 ONNX files, ~262 MB total) over Internet?\n\n" +
-                "• Automatically describes photos into your Prompt box offline"
-            )
-            .setPositiveButton("OK · Auto Download") { _, _ ->
-                startDescribeBundleDownload(useMirror)
-            }
-            .setNegativeButton("Cancel", null)
-            .show()
-    }
-
-    private fun updateDownloadProgressUi(token: Long, label: String, done: Long, total: Long) {
-        if (token != downloadToken || !downloadingModel) return
-        val pct = if (total > 0) ((done * 1000L) / total).toInt().coerceIn(0, 1000) else 0
-        progress.isIndeterminate = total <= 0
-        progressSettings.isIndeterminate = total <= 0
-        if (total > 0) {
-            progress.max = 1000; progress.progress = pct
-            progressSettings.max = 1000; progressSettings.progress = pct
-        }
-        val sizeText = if (total >= 500L * 1024 * 1024)
-            "${ModelStore.gb(done)} / ${ModelStore.gb(total)}"
-        else
-            "${done / (1024 * 1024)} MB / ${maxOf(1L, total / (1024 * 1024))} MB"
-        val msg = if (done <= 0L) "Connecting: $label…" else "$label: $sizeText"
-        txtStatus.text = msg
-        txtSettingsStatus.text = msg
-        WorkService.update(this, msg, pct, 1000)
-    }
-
-    private fun showDownloadErrorDialog(title: String, msg: String, onRetry: () -> Unit) {
-        if (isFinishing || isDestroyed) return
-        android.app.AlertDialog.Builder(this)
-            .setTitle(title)
-            .setMessage("$msg\n\nPartial progress is saved (.part), so Retry will resume from where it stopped.")
-            .setPositiveButton("Retry") { _, _ -> onRetry() }
-            .setNegativeButton("Close", null)
-            .show()
-    }
-
-    private fun startSpecDownload(spec: ModelDownloader.Spec, useMirror: Boolean) {
-        if (busy) return
-        val token = ++downloadToken
-        downloadingModel = true
-        btnCancel.text = "Cancel"
-        setBusy(true, "Starting download: ${spec.title}…")
-        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        appendLog("Downloading ${spec.fileName}…")
-
-        thread(name = "sd-download") {
+    private fun installCrashLogger() {
+        val prev = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { t, err ->
             try {
-                val targetDir = if (spec.id.startsWith("turnip_")) File(filesDir, "tmp_dl") else null
-                val clearOther = spec.id == "lcm_lora" || spec.id == "motion_v3"
-                val file = ModelDownloader.downloadSpec(this, spec, useMirror, targetDir, clearOther) { done, total ->
-                    ui.post { updateDownloadProgressUi(token, spec.title, done, total) }
-                }
-                if (spec.id.startsWith("turnip_")) {
-                    val info = GpuDriver.install(this, Uri.fromFile(file))
-                    file.delete()
-                    ui.post {
-                        downloadToken++
-                        downloadingModel = false
-                        window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-                        prefs.edit().putBoolean("driverEnabled", true).apply()
-                        setBusy(false, "Installed driver: ${info.name}")
-                        appendLog("Turnip driver installed: ${info.name}. Restart app and pick GPU (Vulkan).")
-                        toast("Driver installed! Restart app to activate.")
-                    }
-                    return@thread
-                }
-                ui.post {
-                    downloadToken++
-                    downloadingModel = false
-                    window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-                    when (spec.folder) {
-                        "models" -> {
-                            modelFile = file
-                            savePrefs()
-                            setBusy(false, "Downloaded ${file.name} · Ready (Tap Load or Inpaint)")
-                            appendLog("Download complete: ${file.name} (${ModelStore.gb(file.length())}). Tap Load or Inpaint to run.")
-                            toast("Downloaded! Tap Load or Inpaint (or keep downloading).")
-                        }
-                        "loras" -> {
-                            loraFile = file
-                            turboEnabled = true
-                            val lcmIdx = samplers.indexOfFirst { it.label == "LCM" }
-                            val lcmSched = schedulers.indexOfFirst { it.label == "LCM" }.coerceAtLeast(0)
-                            if (lcmIdx >= 0) spinSampler.setSelection(lcmIdx)
-                            spinScheduler.setSelection(lcmSched)
-                            editSteps.setText("8")
-                            editCfg.setText("1.6")
-                            editLoraStrength.setText("0.9")
-                            spinSize.setSelection(sizes.indexOfFirst { it.value == 512 }.coerceAtLeast(0))
-                            savePrefs()
-                            setBusy(false, "LCM LoRA ready · Turbo ON (8 steps · CFG 1.6)")
-                            appendLog("LCM LoRA installed: ${file.name}. Turbo ON: LCM, 8 steps, CFG 1.6, 512px.")
-                            toast("LCM LoRA ready! 8-Step Turbo active.")
-                        }
-                        "motion" -> {
-                            savePrefs()
-                            setBusy(false, "Motion module ready: ${file.name}")
-                            appendLog("Motion module installed: ${file.name}. Tap Load while on Video tab.")
-                            toast("Motion module ready!")
-                        }
-                    }
-                }
-            } catch (t: Throwable) {
-                ui.post {
-                    downloadToken++
-                    downloadingModel = false
-                    window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-                    val msg = t.message ?: "Download failed"
-                    setBusy(false, msg)
-                    appendLog("Download stopped (${spec.fileName}): $msg")
-                    if (t is InterruptedException) {
-                        toast(msg)
-                    } else {
-                        showDownloadErrorDialog("Download Failed: ${spec.title}", msg) {
-                            startSpecDownload(spec, useMirror)
-                        }
-                    }
-                }
-            }
+                logFile.appendText("E CRASH on ${t.name}: ${err.stackTraceToString()}\n")
+            } catch (_: Throwable) { }
+            prev?.uncaughtException(t, err)
         }
     }
 
-    private fun startDescribeBundleDownload(useMirror: Boolean) {
-        if (busy) return
-        val token = ++downloadToken
-        downloadingModel = true
-        btnCancel.text = "Cancel"
-        setBusy(true, "Starting Florence-2 download (4 files)…")
-        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        appendLog("Downloading Florence-2 Describe bundle (4 ONNX files)…")
-
-        thread(name = "sd-download-describe") {
-            try {
-                ModelDownloader.downloadDescribeBundle(this, useMirror) { idx, count, title, done, total ->
-                    ui.post { updateDownloadProgressUi(token, "($idx/$count) $title", done, total) }
-                }
-                ui.post {
-                    downloadToken++
-                    downloadingModel = false
-                    window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-                    setBusy(false, "Florence-2 Describe model ready")
-                    appendLog("Describe model bundle downloaded and ready.")
-                    toast("Describe model ready!")
-                }
-            } catch (t: Throwable) {
-                ui.post {
-                    downloadToken++
-                    downloadingModel = false
-                    window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-                    val msg = t.message ?: "Download failed"
-                    setBusy(false, msg)
-                    appendLog("Describe download stopped: $msg")
-                    if (t is InterruptedException) {
-                        toast(msg)
-                    } else {
-                        showDownloadErrorDialog("Describe Download Failed", msg) {
-                            startDescribeBundleDownload(useMirror)
-                        }
-                    }
-                }
+    private fun notePreviousExit() {
+        if (Build.VERSION.SDK_INT < 30) return
+        try {
+            val am = getSystemService(ActivityManager::class.java)
+            val exits = am.getHistoricalProcessExitReasons(packageName, 0, 2)
+            val last = exits.firstOrNull() ?: return
+            if (last.reason == ApplicationExitInfo.REASON_LOW_MEMORY) {
+                appendLog("Note: Previous session stopped by Android low-memory killer. Try Q8_0 weights or 512×512.")
             }
+        } catch (_: Throwable) { }
+    }
+
+    private fun appendLog(msg: String) {
+        val ts = SimpleDateFormat("HH:mm:ss", Locale.US).format(Date())
+        val line = "[$ts] ${msg.trimEnd()}\n"
+        txtLog.append(line)
+        try { logFile.appendText(line) } catch (_: Throwable) { }
+    }
+
+    private fun applyEdgeToEdge() {
+        val root = findViewById<View>(R.id.rootContainer)
+        root.setOnApplyWindowInsetsListener { v, insets ->
+            val sb = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.ime())
+            v.setPadding(sb.left, sb.top, sb.right, sb.bottom)
+            insets
         }
     }
+
+    private fun hideKeyboard() {
+        val imm = getSystemService(InputMethodManager::class.java)
+        currentFocus?.let { imm?.hideSoftInputFromWindow(it.windowToken, 0) }
+    }
+
+    private fun requestNotificationPermissionIfNeeded() {
+        if (Build.VERSION.SDK_INT >= 33 &&
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), REQ_NOTIF)
+        }
+    }
+
+    private fun toast(s: String) = Toast.makeText(this, s, Toast.LENGTH_LONG).show()
 
     companion object {
-        private const val REQ_IMAGE = 1
-        private const val REQ_MODEL = 2
-        private const val REQ_STYLE_IMAGE = 3
-        private const val REQ_LORA = 4
-        private const val REQ_DRIVER = 5
-        private const val REQ_DESCRIBE_FILES = 6
-        private const val REQ_DESCRIBE_IMAGE = 7
-        private const val REQ_MODEL_FOLDER = 8
-        private const val REQ_MOTION = 9
-        private const val REQ_RESTORE_EDITED = 10
-        private const val REQ_RESTORE_ORIGINAL = 11
+        private const val REQ_PICK_MODEL = 101
+        private const val REQ_NOTIF = 102
+        private const val DEFAULT_NEGATIVE =
+            "worst quality, low quality, normal quality, bad anatomy, deformed hands, extra fingers, blurry, watermark, text, signature, cartoon, 3d render, anime"
     }
 }

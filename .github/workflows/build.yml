@@ -14,6 +14,7 @@ jobs:
   build:
     runs-on: ubuntu-latest
     timeout-minutes: 60
+
     steps:
       - uses: actions/checkout@v4
 
@@ -22,7 +23,6 @@ jobs:
           distribution: temurin
           java-version: 17
 
-      # The runner image ships the Android SDK; just add what we need.
       - name: Install NDK and CMake
         run: |
           SDKM="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
@@ -36,7 +36,6 @@ jobs:
           path: |
             third_party
             app/src/main/assets/taesd.safetensors
-            app/src/main/assets/florence_vocab.json
           key: thirdparty-${{ hashFiles('scripts/fetch_sdcpp.sh') }}
 
       - name: Fetch stable-diffusion.cpp and Vulkan headers
@@ -61,12 +60,12 @@ jobs:
       - name: Stage Release APK
         run: |
           mkdir -p release-apk
-          cp app/build/outputs/apk/release/*.apk "release-apk/inpaint-sd-v0.1.${{ github.run_number }}.apk"
+          cp app/build/outputs/apk/release/*.apk "release-apk/dream-image-v0.1.${{ github.run_number }}.apk"
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: inpaint-stableandroid-apk
+          name: dream-image-generator-apk
           path: release-apk/*.apk
 
       - name: Publish GitHub Release
@@ -74,9 +73,9 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: v0.1.0-r${{ github.run_number }}
-          name: Inpaint SD v0.1.0-r${{ github.run_number }}
+          name: Dream Image v0.1.0-r${{ github.run_number }}
           body: |
-            On-device offline Stable Diffusion 1.5 + Inpainting APK (com.nvmkdream.inpaint.stableandroid).
+            Ultra Deluxe Offline AI Image Generator — ChilloutMix (SD 1.5) · Adreno GPU · stable-diffusion.cpp (com.nvmkdream.dreamimage).
           files: release-apk/*.apk
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

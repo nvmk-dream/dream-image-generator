@@ -29,7 +29,7 @@ class WorkService : Service() {
             ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
         if (wakeLock == null) {
             wakeLock = getSystemService(PowerManager::class.java)
-                .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "StableAndroid:work").apply {
+                .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "DreamImage:work").apply {
                     setReferenceCounted(false)
                     acquire(3 * 60 * 60 * 1000L)   // safety limit: 3 hours
                 }
@@ -82,7 +82,7 @@ class WorkService : Service() {
                 ensureChannels(app)
                 val n = Notification.Builder(app, CH_DONE)
                     .setSmallIcon(android.R.drawable.stat_sys_download_done)
-                    .setContentTitle("StableAndroid")
+                    .setContentTitle("Dream Image")
                     .setContentText(text)
                     .setContentIntent(openApp(app))
                     .setAutoCancel(true)
@@ -108,7 +108,7 @@ class WorkService : Service() {
         private fun progressNotification(ctx: Context, text: String, step: Int, total: Int): Notification =
             Notification.Builder(ctx, CH_PROGRESS)
                 .setSmallIcon(android.R.drawable.stat_notify_sync)
-                .setContentTitle("StableAndroid is working")
+                .setContentTitle("Dream Image is generating…")
                 .setContentText(text)
                 .setOngoing(true)
                 .setOnlyAlertOnce(true)

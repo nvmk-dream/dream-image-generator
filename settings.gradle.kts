@@ -12,5 +12,5 @@ dependencyResolutionManagement {
         mavenCentral()
     }
 }
-rootProject.name = "Inpaint SD"
+rootProject.name = "DreamImageGenerator"
 include(":app")
