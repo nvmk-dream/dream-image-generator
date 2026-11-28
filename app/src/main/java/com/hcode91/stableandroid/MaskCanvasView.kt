@@ -357,6 +357,11 @@ class MaskCanvasView @JvmOverloads constructor(
         if (previewMode) {
             if (preview == null) return false
         } else if (image == null) return false
+        if (event.actionMasked == MotionEvent.ACTION_DOWN || event.actionMasked == MotionEvent.ACTION_POINTER_DOWN) {
+            parent?.requestDisallowInterceptTouchEvent(true)
+        } else if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL) {
+            parent?.requestDisallowInterceptTouchEvent(false)
+        }
         if ((showResult || previewMode) && !restoring) {
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {

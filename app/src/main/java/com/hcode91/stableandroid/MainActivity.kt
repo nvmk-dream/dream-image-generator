@@ -188,10 +188,13 @@ class MainActivity : Activity() {
     private lateinit var txtSettingsStatus: TextView
     private lateinit var btnSettingsCancel: Button
     private lateinit var chkUseMirror: CheckBox
+    private lateinit var btnQuickLoad: Button
+    private lateinit var btnQuickLog: Button
     private lateinit var btnTurbo: Button
     private lateinit var chkTurbo: CheckBox
     private var turboEnabled = false
     private var syncingTurbo = false
+    @Volatile private var genStartedAtMs = 0L
     private val logBuffer = StringBuilder()
 
     private val poller = object : Runnable {
@@ -325,6 +328,8 @@ class MainActivity : Activity() {
         txtSettingsStatus = findViewById(R.id.txtSettingsStatus)
         btnSettingsCancel = findViewById(R.id.btnSettingsCancel)
         chkUseMirror = findViewById(R.id.chkUseMirror)
+        btnQuickLoad = findViewById(R.id.btnQuickLoad)
+        btnQuickLog = findViewById(R.id.btnQuickLog)
         btnTurbo = findViewById(R.id.btnTurbo)
         chkTurbo = findViewById(R.id.chkTurbo)
     }
@@ -365,11 +370,20 @@ class MainActivity : Activity() {
         emptySourceOverlay.setOnClickListener { if (!restoringBlocks()) pickUnifiedImage() }
         btnChangeSource.setOnClickListener { if (!restoringBlocks()) pickUnifiedImage() }
         findViewById<Button>(R.id.btnOpenSettings).setOnClickListener { showSettingsScreen(true) }
+        btnQuickLoad.setOnClickListener { onQuickLoadClicked() }
+        btnQuickLog.setOnClickListener { showQuickLogDialog() }
         btnTurbo.setOnClickListener { if (!busy) toggleTurbo(fromUser = true) }
         chkTurbo.setOnCheckedChangeListener { _, isChecked ->
             if (!syncingTurbo && isChecked != turboEnabled) toggleTurbo(fromUser = true)
         }
-        txtModelQuick.setOnClickListener { showSettingsScreen(true) }
+        txtModelQuick.setOnClickListener { showQuickModelDialog() }
+        editSteps.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
+            override fun afterTextChanged(s: Editable?) {
+                if (::txtModelQuick.isInitialized) refreshQuickModelBar()
+            }
+        })
         findViewById<Button>(R.id.btnSettingsBack).setOnClickListener { showSettingsScreen(false) }
         btnSettingsCancel.setOnClickListener { btnCancel.performClick() }
         btnCompareOutput.setOnClickListener {
@@ -615,7 +629,7 @@ class MainActivity : Activity() {
         spinStyle.setSelection(prefs.getInt("style", 0))
         spinTxtSize.setSelection(prefs.getInt("txtSize", 0))
         chkBlend.isChecked = prefs.getBoolean("blend", true)
-        findViewById<CheckBox>(R.id.chkColorMatch).isChecked = prefs.getBoolean("colorMatch", true)
+        findViewById<CheckBox>(R.id.chkColorMatch).isChecked = prefs.getBoolean("colorMatch", false)
         // Looked up here, not inside apply{}: there findViewById would search inside the SeekBar.
         val featherLabel: TextView = findViewById(R.id.txtFeather)
         findViewById<SeekBar>(R.id.seekFeather).apply {
@@ -632,7 +646,7 @@ class MainActivity : Activity() {
         chkFlash.isChecked = prefs.getBoolean("flash", true)
         chkMmap.isChecked = prefs.getBoolean("mmap", false)
         chkTiling.isChecked = prefs.getBoolean("tiling", true)
-        chkFastVae.isChecked = prefs.getBoolean("fastVae", true)
+        chkFastVae.isChecked = prefs.getBoolean("fastVae", false)
         findViewById<CheckBox>(R.id.chkSharpen).isChecked = prefs.getBoolean("sharpen", false)
         findViewById<CheckBox>(R.id.chkAutoSave).isChecked = prefs.getBoolean("autoSave", true)
         editLoraStrength.setText(prefs.getString("loraStrength", "1.0"))
@@ -645,6 +659,20 @@ class MainActivity : Activity() {
         prefs.getString("modelPath", null)?.let { p ->
             val f = File(p)
             if (f.exists()) modelFile = f
+        }
+        // One-time v11 tuning migration: disable muddy dress color-match & blurry TAESD,
+        // and upgrade existing 6-step Turbo setups to crisp 8-step CFG 1.6 512px.
+        if (!prefs.getBoolean("v11TuningApplied", false)) {
+            findViewById<CheckBox>(R.id.chkColorMatch).isChecked = false
+            chkFastVae.isChecked = false
+            if (turboEnabled && findLcmLoraFile() != null) {
+                editSteps.setText("8")
+                editCfg.setText("1.6")
+                editLoraStrength.setText("0.9")
+                spinSize.setSelection(sizes.indexOfFirst { it.value == 512 }.coerceAtLeast(0))
+            }
+            prefs.edit().putBoolean("v11TuningApplied", true).apply()
+            savePrefs()
         }
     }
 
@@ -1397,9 +1425,10 @@ class MainActivity : Activity() {
 
     private fun applyLcmSettings() {
         spinSampler.setSelection(samplers.indexOfFirst { it.label == "LCM" })
-        spinScheduler.setSelection(0)
-        editSteps.setText("6")
-        editCfg.setText("1.0")
+        spinScheduler.setSelection(schedulers.indexOfFirst { it.label == "LCM" }.coerceAtLeast(0))
+        editSteps.setText("8")
+        editCfg.setText("1.6")
+        editLoraStrength.setText("0.9")
     }
 
     private fun applyNormalSettings() {
@@ -1431,10 +1460,10 @@ class MainActivity : Activity() {
                 "The LCM sampler only works with an LCM model or the LCM LoRA, and neither is in use. " +
                     "Results will be poor.\n\nSwitch to Euler a, 20 steps, CFG 7? (Slower, but correct for this model. " +
                     "Or cancel and add the LCM LoRA.)" to { applyNormalSettings() }
-            lcm && (!lcmSampler || cfg > 2.5f || steps > 12) ->
+            lcm && (!lcmSampler || cfg > 3.0f || steps > 14) ->
                 "An LCM model or LoRA is in use, but the settings are for a normal model " +
                     "(sampler ${(spinSampler.selectedItem as Choice).label}, $steps steps, CFG $cfg). " +
-                    "That is much slower and usually gives burnt images.\n\nSwitch to LCM, 6 steps, CFG 1.0?" to { applyLcmSettings() }
+                    "That is much slower and usually gives burnt images.\n\nSwitch to LCM, 8 steps, CFG 1.6?" to { applyLcmSettings() }
             else -> return false
         }
         android.app.AlertDialog.Builder(this)
@@ -1523,19 +1552,50 @@ class MainActivity : Activity() {
         return made
     }
 
+    private fun hideKeyboardAndFocus() {
+        currentFocus?.let { v ->
+            try {
+                getSystemService(android.view.inputmethod.InputMethodManager::class.java)
+                    ?.hideSoftInputFromWindow(v.windowToken, 0)
+            } catch (_: Throwable) { }
+            v.clearFocus()
+        }
+    }
+
     private fun generate() {
-        if (restoringBlocks()) return
+        hideKeyboardAndFocus()
+        if (restoringBlocks()) {
+            txtStatus.text = "Tap 'Done restoring' before running Inpaint"
+            return
+        }
         if (mode == 3) { createVideo(); return }
         if (mode != 0) { create(); return }
         if (busy) return
         if (loadedModelName == null) {
-            if (modelFile != null) loadModel() else showDownloadModelDialog()
+            if (modelFile != null) {
+                txtStatus.text = "Model not loaded yet — loading ${modelFile!!.name}…"
+                loadModel()
+            } else {
+                txtStatus.text = "No model downloaded yet — select a model to download"
+                showDownloadModelDialog()
+            }
             return
         }
-        if (!skipSettingsCheck && warnOnSettingsMismatch { generate() }) return
+        if (!skipSettingsCheck && warnOnSettingsMismatch { generate() }) {
+            txtStatus.text = "Confirm sampler/LoRA settings popup to run"
+            return
+        }
         skipSettingsCheck = false
-        val image = canvas.image ?: run { toast("Tap Source Image to add a photo first"); return }
-        if (!canvas.hasMask()) { toast("Paint a mask on the image first, or switch to Direct Edit"); return }
+        val image = canvas.image ?: run {
+            txtStatus.text = "Upload a Source Image first"
+            toast("Tap Source Image to add a photo first")
+            return
+        }
+        if (!canvas.hasMask()) {
+            txtStatus.text = "Paint red mask over area to change (or use Direct Edit)"
+            toast("Paint a mask on the image first, or switch to Direct Edit")
+            return
+        }
         val mask = canvas.mask ?: return
         // If a result is showing, inpaint on top of the original again.
         canvas.showResult = false
@@ -1572,7 +1632,8 @@ class MainActivity : Activity() {
                 }
             } catch (t: Throwable) {
                 markGpuInFlight(false)
-                ui.post { statusPrefix = ""; setBusy(false, "Failed: ${t.message}"); pollNative(); gpuFailureHint() }
+                val hint = if (loadedBackend != "cpu") " · Tap Log → Switch CPU" else ""
+                ui.post { statusPrefix = ""; setBusy(false, "Failed: ${t.message}$hint"); pollNative(); gpuFailureHint() }
             } finally {
                 maskCopy.recycle()
                 ui.post { window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) }
@@ -1620,6 +1681,7 @@ class MainActivity : Activity() {
     }
 
     private fun createVideo() {
+        hideKeyboardAndFocus()
         if (busy) return
         if (loadedModelName == null) {
             if (modelFile != null) loadModel() else showDownloadModelDialog()
@@ -2118,6 +2180,7 @@ class MainActivity : Activity() {
 
     /** Stylize tab: redraw the whole photo in the chosen style (img2img, no mask). */
     private fun create() {
+        hideKeyboardAndFocus()
         if (busy) return
         if (loadedModelName == null) {
             if (modelFile != null) loadModel() else showDownloadModelDialog()
@@ -2379,12 +2442,14 @@ class MainActivity : Activity() {
         progressSettings.isIndeterminate = b
         txtSettingsStatus.text = status
         if (!b) {
+            genStartedAtMs = 0L
             progress.isIndeterminate = false
             progress.progress = 0
             progressSettings.isIndeterminate = false
             progressSettings.progress = 0
             pollNative()
         } else if (!downloadingModel) {
+            genStartedAtMs = System.currentTimeMillis()
             ui.removeCallbacks(poller)
             ui.post(poller)
         }
@@ -2414,7 +2479,16 @@ class MainActivity : Activity() {
             progressSettings.progress = step
             WorkService.update(this, imgLabel + "Step $step/$total$speed", step, total)
         } else if (stage.isNotEmpty() && !txtStatus.text.contains("Step ")) {
-            txtStatus.text = stage
+            txtStatus.text = "$imgLabel$stage"
+            txtSettingsStatus.text = "$imgLabel$stage"
+        } else if (genStartedAtMs > 0L && !txtStatus.text.contains("Step ")) {
+            val waitSecs = ((System.currentTimeMillis() - genStartedAtMs) / 1000L).coerceAtLeast(0L)
+            if (waitSecs >= 1L) {
+                val dev = if (loadedBackend == "cpu") "CPU" else "GPU"
+                val waitMsg = "${imgLabel}Preparing on $dev… ${waitSecs}s"
+                txtStatus.text = waitMsg
+                txtSettingsStatus.text = waitMsg
+            }
         }
     }
 
@@ -2455,11 +2529,7 @@ class MainActivity : Activity() {
         btnCancel.isEnabled = busy && (loaded || downloadingModel)
         btnSettingsCancel.isEnabled = btnCancel.isEnabled
         btnSettingsCancel.visibility = if (busy) View.VISIBLE else View.GONE
-        txtModelQuick.text = when {
-            loaded -> "Model: $loadedModelName (Ready · Tap ⚙ for Settings)"
-            modelFile != null -> "Model: ${modelFile!!.name} (Not loaded · Tap ⚙ to Load)"
-            else -> "No model loaded · Tap ⚙ Settings to Auto-Download"
-        }
+        refreshQuickModelBar()
         val dlBtns = listOf(
             R.id.btnDlRv6, R.id.btnDlRv51, R.id.btnDlDelib,
             R.id.btnDlLora, R.id.btnDlMotion, R.id.btnDlDescribe, R.id.btnDlTurnip
@@ -3069,6 +3139,120 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun shortModelLabel(fileName: String): String = when {
+        fileName.contains("V6.0", ignoreCase = true) -> "RV 6.0 Inpaint"
+        fileName.contains("V5.1", ignoreCase = true) -> "RV 5.1 Inpaint"
+        fileName.contains("Deliberate", ignoreCase = true) -> "Deliberate v6 Inpaint"
+        else -> fileName.substringBeforeLast('.')
+    }
+
+    private fun refreshQuickModelBar() {
+        val loaded = loadedModelName != null
+        val stepsTxt = editSteps.text.toString().ifBlank { "20" }
+        val devTxt = if (loadedBackend == "cpu") "CPU" else "GPU"
+        val modeTag = if (turboEnabled) "Turbo ${stepsTxt}st" else "${stepsTxt}st"
+        txtModelQuick.text = when {
+            loaded -> "✓ ${shortModelLabel(loadedModelName!!)} · $modeTag · $devTxt"
+            modelFile != null -> "⚠ ${shortModelLabel(modelFile!!.name)} (Tap Load)"
+            else -> "No model · Tap Get / Settings"
+        }
+        btnQuickLoad.isEnabled = !busy
+        when {
+            loaded -> {
+                btnQuickLoad.text = "Switch"
+                btnQuickLoad.setBackgroundResource(R.drawable.bg_mage_chip)
+                btnQuickLoad.setTextColor(0xFFF7A8C8.toInt())
+            }
+            modelFile != null -> {
+                btnQuickLoad.text = "Load"
+                btnQuickLoad.setBackgroundResource(R.drawable.bg_mage_btn_primary)
+                btnQuickLoad.setTextColor(0xFF160912.toInt())
+            }
+            else -> {
+                btnQuickLoad.text = "Get"
+                btnQuickLoad.setBackgroundResource(R.drawable.bg_mage_btn_primary)
+                btnQuickLoad.setTextColor(0xFF160912.toInt())
+            }
+        }
+    }
+
+    private fun onQuickLoadClicked() {
+        if (busy) return
+        when {
+            modelFile == null -> showDownloadModelDialog()
+            loadedModelName == null -> loadModel()
+            else -> showQuickModelDialog()
+        }
+    }
+
+    private fun showQuickModelDialog() {
+        if (busy) return
+        val localModels = ModelStore.library(this)
+        if (localModels.isEmpty()) {
+            showDownloadModelDialog()
+            return
+        }
+        val names = localModels.map { f ->
+            val tag = if (loadedModelName == f.name) " ✓ Loaded"
+            else if (modelFile?.absolutePath == f.absolutePath) " (Selected)"
+            else ""
+            "${shortModelLabel(f.name)} (${ModelStore.gb(f.length())})$tag"
+        }.toTypedArray()
+        val selectedIdx = localModels.indexOfFirst { it.absolutePath == modelFile?.absolutePath }.coerceAtLeast(0)
+        var chosenIdx = selectedIdx
+        val stepsTxt = editSteps.text.toString().ifBlank { "20" }
+        val cfgTxt = editCfg.text.toString().ifBlank { "7" }
+        val sizeTxt = (spinSize.selectedItem as? Choice)?.label ?: "512"
+        val computeTxt = (spinCompute.selectedItem as? Choice)?.label ?: "CPU"
+
+        android.app.AlertDialog.Builder(this)
+            .setTitle("Active Run Model ($stepsTxt steps · CFG $cfgTxt · ${sizeTxt}px · $computeTxt)")
+            .setSingleChoiceItems(names, selectedIdx) { _, which -> chosenIdx = which }
+            .setPositiveButton("Load Selected") { _, _ ->
+                modelFile = localModels[chosenIdx]
+                savePrefs()
+                updateUi()
+                loadModel()
+            }
+            .setNeutralButton("⚙ Settings") { _, _ -> showSettingsScreen(true) }
+            .setNegativeButton("Close", null)
+            .show()
+    }
+
+    private fun showQuickLogDialog() {
+        val text = if (logBuffer.isEmpty()) "No logs recorded yet in this session."
+        else logBuffer.toString().lines().takeLast(120).joinToString("\n")
+        val tv = TextView(this).apply {
+            this.text = text
+            textSize = 11f
+            typeface = android.graphics.Typeface.MONOSPACE
+            setTextColor(0xFFEAE2F0.toInt())
+            setPadding(36, 24, 36, 24)
+            setTextIsSelectable(true)
+        }
+        val sv = android.widget.ScrollView(this).apply {
+            setBackgroundColor(0xFF120C16.toInt())
+            addView(tv)
+        }
+        val builder = android.app.AlertDialog.Builder(this)
+            .setTitle("Session & Error Log")
+            .setView(sv)
+            .setPositiveButton("Copy Log") { _, _ ->
+                val cm = getSystemService(ClipboardManager::class.java)
+                cm.setPrimaryClip(ClipData.newPlainText("Inpaint SD log", logBuffer.toString()))
+                toast("Log copied")
+            }
+            .setNegativeButton("Close", null)
+        if (!busy && modelFile != null && loadedBackend != "cpu") {
+            builder.setNeutralButton("Switch to CPU & Load") { _, _ ->
+                spinCompute.setSelection(0)
+                savePrefs()
+                loadModel()
+            }
+        }
+        builder.show()
+    }
+
     private fun refreshTurboUi() {
         val hasLcm = findLcmLoraFile() != null
         btnTurbo.isEnabled = !busy
@@ -3077,7 +3261,7 @@ class MainActivity : Activity() {
         chkTurbo.isChecked = turboEnabled
         syncingTurbo = false
         if (turboEnabled) {
-            btnTurbo.text = if (hasLcm) "⚡ Turbo 6x" else "⚡ Turbo 2.5x"
+            btnTurbo.text = if (hasLcm) "⚡ Turbo 8st" else "⚡ Turbo 10st"
             btnTurbo.setBackgroundResource(R.drawable.bg_mage_pill_active)
             btnTurbo.setTextColor(0xFF160912.toInt())
         } else {
@@ -3104,25 +3288,24 @@ class MainActivity : Activity() {
 
             turboEnabled = true
             val lcm = findLcmLoraFile()
-            val size384 = sizes.indexOfFirst { it.value == 384 }.coerceAtLeast(0)
-            chkFastVae.isChecked = true
+            val size512 = sizes.indexOfFirst { it.value == 512 }.coerceAtLeast(0)
             chkFlash.isChecked = true
-            spinSize.setSelection(size384)
+            spinSize.setSelection(size512)
 
             if (lcm != null) {
                 loraFile = lcm
-                editLoraStrength.setText("1.0")
+                editLoraStrength.setText("0.9")
                 val lcmSampler = samplers.indexOfFirst { it.label == "LCM" }.coerceAtLeast(0)
                 val lcmSched = schedulers.indexOfFirst { it.label == "LCM" }.coerceAtLeast(0)
                 spinSampler.setSelection(lcmSampler)
                 spinScheduler.setSelection(lcmSched)
-                editSteps.setText("6")
-                editCfg.setText("1.0")
+                editSteps.setText("8")
+                editCfg.setText("1.6")
                 savePrefs()
                 updateUi()
-                txtStatus.text = "⚡ Ultra-Turbo ON: LCM LoRA · 6 steps · CFG 1.0 · 384px (~6x faster!)"
-                appendLog("Turbo 6x ON: LCM LoRA, 6 steps, CFG 1.0, 384px, Fast VAE.")
-                if (fromUser) toast("⚡ Ultra-Turbo 6x ON (6 steps · 384px)!")
+                txtStatus.text = "⚡ Turbo ON: LCM LoRA · 8 steps · CFG 1.6 · 512px"
+                appendLog("Turbo ON: LCM LoRA @ 0.9, 8 steps, CFG 1.6, 512px.")
+                if (fromUser) toast("⚡ Turbo ON (8 steps · CFG 1.6 · 512px)")
             } else {
                 spinSampler.setSelection(0) // Euler a
                 spinScheduler.setSelection(2) // Karras
@@ -3130,14 +3313,14 @@ class MainActivity : Activity() {
                 editCfg.setText("6.0")
                 savePrefs()
                 updateUi()
-                txtStatus.text = "⚡ Turbo ON: 10 steps · 384px (~2.5x faster)"
-                appendLog("Turbo 2.5x ON: 10 steps, CFG 6.0, 384px, Fast VAE.")
+                txtStatus.text = "⚡ Turbo ON: 10 steps · 512px (~2x faster)"
+                appendLog("Turbo ON: 10 steps, CFG 6.0, 512px.")
                 if (fromUser && !isFinishing && !isDestroyed) {
                     android.app.AlertDialog.Builder(this)
-                        .setTitle("⚡ Turbo Mode ON (10 Steps · 384px)")
+                        .setTitle("⚡ Turbo Mode ON (10 Steps · 512px)")
                         .setMessage(
-                            "2.5x Faster Turbo is active right now!\n\n" +
-                            "Want 6x Ultra-Turbo (6 steps · ~10-15s output)? Download LCM LoRA (128 MB) once."
+                            "2x Faster Turbo is active right now!\n\n" +
+                            "Want 8-Step LCM Turbo? Download LCM LoRA (128 MB) once."
                         )
                         .setPositiveButton("Download LCM LoRA (128 MB)") { _, _ ->
                             confirmDownloadSpec(ModelDownloader.lcmLora)
@@ -3153,10 +3336,10 @@ class MainActivity : Activity() {
             spinSampler.setSelection(prefs.getInt("preTurboSampler", 0).coerceIn(0, samplers.size - 1))
             spinScheduler.setSelection(prefs.getInt("preTurboScheduler", 2).coerceIn(0, schedulers.size - 1))
             spinSize.setSelection(prefs.getInt("preTurboSize", 1).coerceIn(0, sizes.size - 1))
-            chkFastVae.isChecked = prefs.getBoolean("preTurboFastVae", true)
+            chkFastVae.isChecked = prefs.getBoolean("preTurboFastVae", false)
             chkFlash.isChecked = prefs.getBoolean("preTurboFlash", true)
             val oldLora = prefs.getString("preTurboLoraPath", "") ?: ""
-            loraFile = if (oldLora.isNotEmpty() && File(oldLora).exists()) File(oldLora) else null
+            loraFile = if (oldLora.isNotEmpty() && !oldLora.contains("lcm", ignoreCase = true) && File(oldLora).exists()) File(oldLora) else null
             editLoraStrength.setText(prefs.getString("preTurboLoraStrength", "1.0"))
             savePrefs()
             updateUi()
@@ -3293,15 +3476,19 @@ class MainActivity : Activity() {
                         }
                         "loras" -> {
                             loraFile = file
+                            turboEnabled = true
                             val lcmIdx = samplers.indexOfFirst { it.label == "LCM" }
+                            val lcmSched = schedulers.indexOfFirst { it.label == "LCM" }.coerceAtLeast(0)
                             if (lcmIdx >= 0) spinSampler.setSelection(lcmIdx)
-                            spinScheduler.setSelection(0)
-                            editSteps.setText("6")
-                            editCfg.setText("1.0")
+                            spinScheduler.setSelection(lcmSched)
+                            editSteps.setText("8")
+                            editCfg.setText("1.6")
+                            editLoraStrength.setText("0.9")
+                            spinSize.setSelection(sizes.indexOfFirst { it.value == 512 }.coerceAtLeast(0))
                             savePrefs()
-                            setBusy(false, "LCM LoRA ready (6 steps, CFG 1.0)")
-                            appendLog("LCM LoRA installed: ${file.name}. Sampler set to LCM, 6 steps, CFG 1.0.")
-                            toast("LCM LoRA ready! 5-6 steps Fast Mode active.")
+                            setBusy(false, "LCM LoRA ready · Turbo ON (8 steps · CFG 1.6)")
+                            appendLog("LCM LoRA installed: ${file.name}. Turbo ON: LCM, 8 steps, CFG 1.6, 512px.")
+                            toast("LCM LoRA ready! 8-Step Turbo active.")
                         }
                         "motion" -> {
                             savePrefs()
