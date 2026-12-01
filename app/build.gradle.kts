@@ -30,7 +30,7 @@ android {
     compileSdk = 37
 
     defaultConfig {
-        applicationId = "com.nvmkdream.dreamimage"
+        applicationId = "com.nvmkdream.dreamoffline"
         minSdk = 28
 //        minSdk = 31
         targetSdk = 36
@@ -49,10 +49,14 @@ android {
 
     signingConfigs {
         create("release") {
-            storeFile = file(project.findProperty("RELEASE_STORE_FILE") as String? ?: "keystore.jks")
-            storePassword = project.findProperty("RELEASE_STORE_PASSWORD") as String?
-            keyAlias = project.findProperty("RELEASE_KEY_ALIAS") as String?
-            keyPassword = project.findProperty("RELEASE_KEY_PASSWORD") as String?
+            storeFile = file(project.findProperty("RELEASE_STORE_FILE") as String? ?: "release.keystore")
+            storePassword = project.findProperty("RELEASE_STORE_PASSWORD") as String? ?: "DreamOffline2026!"
+            keyAlias = project.findProperty("RELEASE_KEY_ALIAS") as String? ?: "dreamoffline"
+            keyPassword = project.findProperty("RELEASE_KEY_PASSWORD") as String? ?: "DreamOffline2026!"
+            enableV1Signing = true
+            enableV2Signing = true
+            enableV3Signing = true
+            enableV4Signing = false
         }
     }
 

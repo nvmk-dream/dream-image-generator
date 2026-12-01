@@ -42,22 +42,24 @@ jobs:
           rm -rf /tmp/ld.apk /tmp/ld_extract
           ls -lh app/src/main/jniLibs/arm64-v8a/
 
-      - name: Generate Release Keystore
+      - name: Ensure Release Keystore
         run: |
-          keytool -genkeypair -v \
-            -keystore app/keystore.jks \
-            -alias dreamoffline \
-            -keyalg RSA -keysize 2048 -validity 10000 \
-            -storepass "${{ secrets.KEYSTORE_PASS || 'DreamOffline2026!' }}" \
-            -keypass "${{ secrets.KEYSTORE_PASS || 'DreamOffline2026!' }}" \
-            -dname "CN=DreamOffline, O=NvmkDream, C=IN"
+          if [ ! -f app/release.keystore ]; then
+            keytool -genkeypair -noprompt -v \
+              -keystore app/release.keystore \
+              -alias dreamoffline \
+              -keyalg RSA -keysize 2048 -sigalg SHA256withRSA -validity 10000 \
+              -storepass "${{ secrets.KEYSTORE_PASS || 'DreamOffline2026!' }}" \
+              -keypass "${{ secrets.KEYSTORE_PASS || 'DreamOffline2026!' }}" \
+              -dname "CN=DreamOffline, O=NvmkDream, C=IN"
+          fi
 
       - uses: gradle/actions/setup-gradle@v4
 
       - name: Build Basic Release APK (Uncensored, Snapdragon NPU + CPU)
         run: |
           ./gradlew --no-daemon assembleBasicRelease \
-            -PRELEASE_STORE_FILE=keystore.jks \
+            -PRELEASE_STORE_FILE=release.keystore \
             -PRELEASE_STORE_PASSWORD="${{ secrets.KEYSTORE_PASS || 'DreamOffline2026!' }}" \
             -PRELEASE_KEY_ALIAS=dreamoffline \
             -PRELEASE_KEY_PASSWORD="${{ secrets.KEYSTORE_PASS || 'DreamOffline2026!' }}"
@@ -67,6 +69,7 @@ jobs:
           mkdir -p release-apk
           APK=$(find app/build/outputs/apk/basic/release -name "*.apk" | head -n 1)
           test -n "$APK"
+          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --verbose "$APK"
           cp "$APK" "release-apk/dream-offline-npu-v2.0.${{ github.run_number }}.apk"
 
       - name: Upload APK
