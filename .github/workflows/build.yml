@@ -24,7 +24,7 @@ jobs:
         run: |
           SDKM="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
           yes | "$SDKM" --licenses > /dev/null || true
-          "$SDKM" --install "platforms;android-36" "build-tools;36.0.0" > /dev/null
+          "$SDKM" --install "platforms;android-37" "platforms;android-36" "build-tools;36.0.0" || "$SDKM" --install "platforms;android-36" "build-tools;36.0.0" > /dev/null
           echo "sdk.dir=$ANDROID_HOME" > local.properties
 
       - name: Stage prebuilt Snapdragon QNN NPU & MNN/DiT binaries
