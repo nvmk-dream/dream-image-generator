@@ -4,6 +4,8 @@
 
     <!-- Models -->
     <string name="anythingv5_description">Anime Image Generation</string>
+    <string name="realvisxl_description">RealVisXL V5.0 Photorealistic Indian Portraits</string>
+    <string name="sdxl_mnn_description">Honor X9c 12GB RAM CPU SDXL (INT4 MNN)</string>
     <string name="cyberrealistic_description">Realistic Image Generation</string>
     <string name="illustriousv16_description">WAI Illustrious SDXL v16</string>
     <string name="dmd2_description">Merged with DMD2 LoRA</string>

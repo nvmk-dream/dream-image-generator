@@ -138,9 +138,12 @@ class BackgroundGenerationService : Service() {
             return START_NOT_STICKY
         }
 
-        val negativePrompt = intent.getStringExtra("negative_prompt") ?: ""
+        val isDistilled = intent.getBooleanExtra("is_distilled", false)
+        val rawNegative = intent.getStringExtra("negative_prompt") ?: ""
+        val negativePrompt = if (isDistilled) "" else rawNegative
         val steps = intent.getIntExtra("steps", 28)
-        val cfg = intent.getFloatExtra("cfg", 7f)
+        val rawCfg = intent.getFloatExtra("cfg", 7f)
+        val cfg = if (isDistilled) 1.0f else rawCfg
         val seed = if (intent.hasExtra("seed")) intent.getLongExtra("seed", 0) else null
         val width = intent.getIntExtra("width", 512)
         val height = intent.getIntExtra("height", 512)

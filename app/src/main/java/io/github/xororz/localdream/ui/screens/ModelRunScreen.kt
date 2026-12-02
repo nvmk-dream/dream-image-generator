@@ -2271,7 +2271,8 @@ fun ModelRunScreen(
                                                 negativePromptField.text,
                                             )
                                             putExtra("steps", steps.roundToInt())
-                                            putExtra("cfg", cfg)
+                                            putExtra("cfg", if (model?.isDistilled == true) 1.0f else cfg)
+                                            putExtra("is_distilled", model?.isDistilled == true)
                                             seed.toLongOrNull()
                                                 ?.let { putExtra("seed", it) }
                                             putExtra("width", currentWidth)

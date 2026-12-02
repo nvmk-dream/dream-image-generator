@@ -125,6 +125,8 @@ data class Model(
     val isCustom: Boolean = false,
     val isSdxl: Boolean = false,
     val isAnima: Boolean = false,
+    val isDistilled: Boolean = false,
+    val hardwareNote: String = "",
     // DiT packages run by libdit_engine.so: "zimage", "klein", "qwen21" or "krea2turbo".
     val ditKind: String = "",
     // Files that make up a package downloaded file-by-file rather than as one
@@ -672,31 +674,36 @@ class ModelRepository private constructor(private val context: Context) {
         val customModels = scanCustomModels()
 
         val predefinedModels = mutableListOf<Model>().apply {
-            if (DitEngine.isSupportedDevice()) {
-                add(createZImageTurboModel())
-                add(createFlux2KleinModel())
-                add(createFlux2KleinModel(nineB = true))
-                add(createFlux3Model())
-                add(createQwenImage21Model())
-                add(createQwenImage21Model(turbo = true))
-                add(createKrea2TurboModel())
-            }
-            if (isSdxlCapableSoc(getDeviceSoc())) {
-                add(createIllustriousV16Model())
-                add(createIllustriousV16Dmd2Model())
-                add(createCyberRealisticV10Model())
-                add(createCyberRealisticV10Dmd2Model())
-            }
+            // Default: ChilloutMix NPU/CPU works out of the box on Honor X9c (SM6450)
+            add(createChilloutMixModel())
+            add(createChilloutMixModelCPU())
+            // New RealVisXL V5.0 + Indian Face SDXL entries
+            add(createRealVisXlIndianModel())
+            add(createRealVisXlDmd2Model())
+            // Honor X9c 12GB RAM CPU SDXL-MNN INT4 entries
+            add(createIntoRealismXlMnnModel())
+            add(createPMasterLightningXlMnnModel())
+            // 1-Tap Fast Realism Setup: Z-Image Turbo & CyberRealistic DMD2
+            add(createZImageTurboModel())
+            add(createCyberRealisticV10Dmd2Model())
+            add(createCyberRealisticV10Model())
+            // Other Photorealistic / Anime / DiT models
+            add(createAbsoluteRealityModel())
+            add(createAbsoluteRealityModelCPU())
+            add(createIllustriousV16Model())
+            add(createIllustriousV16Dmd2Model())
+            add(createFlux2KleinModel())
+            add(createFlux2KleinModel(nineB = true))
+            add(createFlux3Model())
+            add(createQwenImage21Model())
+            add(createQwenImage21Model(turbo = true))
+            add(createKrea2TurboModel())
             add(createAnythingV5Model())
             add(createAnythingV5ModelCPU())
             add(createQteaMixModel())
             add(createQteaMixModelCPU())
-            add(createAbsoluteRealityModel())
-            add(createAbsoluteRealityModelCPU())
             add(createCuteYukiMixModel())
             add(createCuteYukiMixModelCPU())
-            add(createChilloutMixModelCPU())
-            add(createChilloutMixModel())
         }
 
         return customModels + predefinedModels.map { applyConfigDefaults(it) }
@@ -729,13 +736,15 @@ class ModelRepository private constructor(private val context: Context) {
                 Model.ZIMAGE_PACKAGE_FILES,
             ),
             codeDefaults = ModelConfig(
-                prompt = "a lovely cat wearing black sunglasses, studio photo,",
+                prompt = "candid 35mm DSLR photograph of a South Indian woman sleeping peacefully on a white pillow, dark braided hair, maroon floral nightdress, warm indoor bedroom light, realistic skin pores",
                 negativePrompt = "",
                 steps = 8f,
                 cfg = 1f,
                 scheduler = "euler",
             ),
             runOnCpu = false,
+            isDistilled = true,
+            hardwareNote = if (DitEngine.isSupportedDevice()) "" else "Requires Snapdragon 8 Gen 2+ HTP NPU (Honor X9c SM6450 uses ChilloutMix / SDXL-MNN CPU)",
             ditKind = "zimage",
         )
     }
@@ -770,6 +779,8 @@ class ModelRepository private constructor(private val context: Context) {
                 denoiseStrength = 1f,
             ),
             runOnCpu = false,
+            isDistilled = true,
+            hardwareNote = if (DitEngine.isSupportedDevice()) "" else "Requires Snapdragon 8 Gen 2+ HTP NPU",
             ditKind = "klein",
         )
     }
@@ -799,6 +810,8 @@ class ModelRepository private constructor(private val context: Context) {
                 denoiseStrength = 1f,
             ),
             runOnCpu = false,
+            isDistilled = true,
+            hardwareNote = if (DitEngine.isSupportedDevice()) "" else "Requires Snapdragon 8 Gen 2+ HTP NPU",
             // Klein's reference path applies; sd.cpp detects the model from its weights.
             ditKind = "klein",
         )
@@ -837,6 +850,8 @@ class ModelRepository private constructor(private val context: Context) {
                 denoiseStrength = 1f,
             ),
             runOnCpu = false,
+            isDistilled = true,
+            hardwareNote = if (DitEngine.isSupportedDevice()) "" else "Requires Snapdragon 8 Gen 2+ HTP NPU",
             ditKind = "qwen21",
         )
     }
@@ -866,11 +881,123 @@ class ModelRepository private constructor(private val context: Context) {
                 denoiseStrength = 1f,
             ),
             runOnCpu = false,
+            isDistilled = true,
+            hardwareNote = if (DitEngine.isSupportedDevice()) "" else "Requires Snapdragon 8 Gen 2+ HTP NPU",
             ditKind = "krea2turbo",
         )
     }
 
     private fun isSdxlCapableSoc(soc: String): Boolean = soc in setOf("SM8750", "SM8750P", "SM8850", "SM8850P", "SM8845", "SM8950", "SM8975", "SM8650")
+
+    private fun createRealVisXlIndianModel(): Model {
+        val id = "realvis_xl_v5_indian"
+        val fileUri = "xororz/sdxl-qnn/resolve/main/realvis_xl_v5_qnn2.28_8gen3.zip"
+        val isDownloaded = Model.isModelDownloaded(context, id, false)
+        val soc = getDeviceSoc()
+        return Model(
+            id = id,
+            name = "RealVisXL V5.0 + Indian Face",
+            description = context.getString(R.string.realvisxl_description),
+            baseUrl = baseUrl,
+            fileUri = fileUri,
+            generationSize = 1024,
+            approximateSize = "3.5GB",
+            isDownloaded = isDownloaded,
+            codeDefaults = ModelConfig(
+                prompt = "photorealistic candid photo of a South Indian woman, natural warm indoor lighting, dark braided hair, bindi, authentic skin texture with subtle pores, shot on 35mm DSLR f/2.0",
+                negativePrompt = "deformed hands, extra fingers, bad anatomy, plastic skin, blurry, watermark",
+                steps = 24f,
+                cfg = 5.5f,
+                scheduler = "dpm_karras",
+            ),
+            runOnCpu = false,
+            isSdxl = true,
+            isDistilled = false,
+            hardwareNote = if (isSdxlCapableSoc(soc)) "" else "QNN SDXL needs 8 Gen 3+ NPU (Honor X9c SM6450: use IntoRealism XL CPU 12GB or ChilloutMix)",
+        )
+    }
+
+    private fun createRealVisXlDmd2Model(): Model {
+        val id = "realvis_xl_v5_dmd2"
+        val fileUri = "xororz/sdxl-qnn/resolve/main/realvis_xl_v5_dmd2_qnn2.28_8gen3.zip"
+        val isDownloaded = Model.isModelDownloaded(context, id, false)
+        val soc = getDeviceSoc()
+        return Model(
+            id = id,
+            name = "RealVisXL V5.0 DMD2",
+            description = context.getString(R.string.dmd2_description),
+            baseUrl = baseUrl,
+            fileUri = fileUri,
+            generationSize = 1024,
+            approximateSize = "3.5GB",
+            isDownloaded = isDownloaded,
+            codeDefaults = ModelConfig(
+                prompt = "photorealistic candid photo of a South Indian woman, natural warm indoor lighting, authentic skin pores, shot on 35mm DSLR f/2.0",
+                negativePrompt = "",
+                steps = 4f,
+                cfg = 1f,
+                scheduler = "lcm",
+            ),
+            runOnCpu = false,
+            isSdxl = true,
+            isDistilled = true,
+            hardwareNote = if (isSdxlCapableSoc(soc)) "" else "QNN SDXL needs 8 Gen 3+ NPU (Honor X9c SM6450: use P-Master Lightning XL CPU 12GB)",
+        )
+    }
+
+    private fun createIntoRealismXlMnnModel(): Model {
+        val id = "intorealism_xl_mnn"
+        val fileUri = "cuio/SDXL-MNN/resolve/main/intorealismUltra_v12_mnn_int4.zip"
+        val isDownloaded = Model.isModelDownloaded(context, id, false)
+        return Model(
+            id = id,
+            name = "IntoRealism XL (CPU 12GB)",
+            description = context.getString(R.string.sdxl_mnn_description),
+            baseUrl = baseUrl,
+            fileUri = fileUri,
+            generationSize = 1024,
+            approximateSize = "2.58GB",
+            isDownloaded = isDownloaded,
+            codeDefaults = ModelConfig(
+                prompt = "photorealistic candid portrait of a South Indian woman in natural bedroom lighting, subtle skin pores, natural fabric folds, shot on 35mm DSLR",
+                negativePrompt = "deformed hands, extra fingers, bad anatomy, plastic skin, blurry, watermark",
+                steps = 20f,
+                cfg = 5.5f,
+                scheduler = "euler_a",
+            ),
+            runOnCpu = true,
+            isSdxl = true,
+            isDistilled = false,
+            hardwareNote = "Honor X9c 12GB RAM CPU Compatible (INT4 SDXL)",
+        )
+    }
+
+    private fun createPMasterLightningXlMnnModel(): Model {
+        val id = "pmaster_lightning_xl_mnn"
+        val fileUri = "cuio/SDXL-MNN/resolve/main/P-Master-lightning-8step-cfg1_mnn_int4.zip"
+        val isDownloaded = Model.isModelDownloaded(context, id, false)
+        return Model(
+            id = id,
+            name = "P-Master Lightning XL (CPU 12GB)",
+            description = context.getString(R.string.sdxl_mnn_description),
+            baseUrl = baseUrl,
+            fileUri = fileUri,
+            generationSize = 1024,
+            approximateSize = "2.58GB",
+            isDownloaded = isDownloaded,
+            codeDefaults = ModelConfig(
+                prompt = "photorealistic candid portrait of a South Indian woman in natural warm indoor light, subtle skin texture, 35mm DSLR photograph",
+                negativePrompt = "",
+                steps = 8f,
+                cfg = 1f,
+                scheduler = "euler",
+            ),
+            runOnCpu = true,
+            isSdxl = true,
+            isDistilled = true,
+            hardwareNote = "Honor X9c 12GB RAM CPU • 8-step Distilled (CFG 1.0, No Negative)",
+        )
+    }
 
     private fun createCyberRealisticV10Model(): Model {
         val id = "cyber_realistic_v10"
@@ -888,11 +1015,13 @@ class ModelRepository private constructor(private val context: Context) {
             approximateSize = "4.2GB",
             isDownloaded = isDownloaded,
             codeDefaults = ModelConfig(
-                prompt = "masterpiece, best quality, a majestic cat sitting on a windowsill at sunset,",
-                negativePrompt = "lowres, bad anatomy, bad hands, text, error, missing fingers, extra digit, fewer digits, cropped, worst quality, low quality, normal quality, jpeg artifacts, signature, watermark, username, blurry,",
+                prompt = "photorealistic candid portrait of a South Indian woman, warm indoor light, natural skin pores, 35mm DSLR",
+                negativePrompt = "deformed hands, extra fingers, bad anatomy, plastic skin, blurry, watermark",
             ),
             runOnCpu = false,
             isSdxl = true,
+            isDistilled = false,
+            hardwareNote = if (isSdxlCapableSoc(getDeviceSoc())) "" else "QNN SDXL needs 8 Gen 3+ NPU",
         )
     }
 
@@ -912,13 +1041,16 @@ class ModelRepository private constructor(private val context: Context) {
             approximateSize = "4.2GB",
             isDownloaded = isDownloaded,
             codeDefaults = ModelConfig(
-                prompt = "masterpiece, best quality, a majestic cat sitting on a windowsill at sunset,",
-                negativePrompt = "lowres, bad anatomy, bad hands, text, error, missing fingers, extra digit, fewer digits, cropped, worst quality, low quality, normal quality, jpeg artifacts, signature, watermark, username, blurry,",
+                prompt = "photorealistic candid portrait of a South Indian woman, warm indoor light, authentic skin pores, 35mm DSLR",
+                negativePrompt = "",
+                steps = 4f,
+                cfg = 1f,
+                scheduler = "lcm",
             ),
-            // steps/cfg/scheduler intentionally unset: the distilled model
-            // ships them in a config.json bundled inside the zip.
             runOnCpu = false,
             isSdxl = true,
+            isDistilled = true,
+            hardwareNote = if (isSdxlCapableSoc(getDeviceSoc())) "" else "QNN SDXL needs 8 Gen 3+ NPU",
         )
     }
 
@@ -963,10 +1095,15 @@ class ModelRepository private constructor(private val context: Context) {
             isDownloaded = isDownloaded,
             codeDefaults = ModelConfig(
                 prompt = "1girl, solo, blue twintails, very long hair, bangs, blue eyes, jewelry, necklace, hair bow, off-shoulder white frilled dress, bare shoulders, collarbone, underwater, floating hair, reaching towards viewer, air bubbles, blue theme, blurry foreground, masterpiece",
-                negativePrompt = "lowres, bad anatomy, bad hands, missing fingers, extra fingers, bad arms, missing legs, missing arms, poorly drawn face, bad face, fused face, cloned face, three crus, fused feet, fused thigh, extra crus, ugly fingers, horn, realistic photo, huge eyes, worst face, 2girl, long fingers, disconnected limbs,",
+                negativePrompt = "",
+                steps = 4f,
+                cfg = 1f,
+                scheduler = "lcm",
             ),
             runOnCpu = false,
             isSdxl = true,
+            isDistilled = true,
+            hardwareNote = if (isSdxlCapableSoc(getDeviceSoc())) "" else "QNN SDXL needs 8 Gen 3+ NPU",
         )
     }
 
@@ -1157,8 +1294,11 @@ class ModelRepository private constructor(private val context: Context) {
             approximateSize = "1.1GB",
             isDownloaded = isDownloaded,
             codeDefaults = ModelConfig(
-                prompt = "RAW photo, best quality, realistic, photo-realistic, masterpiece, 1girl, upper body, facing front, portrait, white shirt",
-                negativePrompt = "paintings, cartoon, anime, lowres, bad anatomy, bad hands, text, error, missing fingers, extra digit, cropped, worst quality, low quality, normal quality, jpeg artifacts, signature, watermark, username, skin spots, acnes, skin blemishes",
+                prompt = "RAW photo, photorealistic candid portrait of a South Indian woman, natural warm bedroom light, realistic skin pores, dark hair, shot on 35mm DSLR",
+                negativePrompt = "deformed hands, extra fingers, bad anatomy, cartoon, anime, blurry, watermark",
+                steps = 25f,
+                cfg = 6.0f,
+                scheduler = "dpm_karras",
             ),
             runOnCpu = false,
         )
@@ -1178,8 +1318,11 @@ class ModelRepository private constructor(private val context: Context) {
             approximateSize = "1.2GB",
             isDownloaded = isDownloaded,
             codeDefaults = ModelConfig(
-                prompt = "RAW photo, best quality, realistic, photo-realistic, masterpiece, 1girl, upper body, facing front, portrait, white shirt",
-                negativePrompt = "paintings, cartoon, anime, lowres, bad anatomy, bad hands, text, error, missing fingers, extra digit, cropped, worst quality, low quality, normal quality, jpeg artifacts, signature, watermark, username, skin spots, acnes, skin blemishes",
+                prompt = "RAW photo, photorealistic candid portrait of a South Indian woman, natural warm bedroom light, realistic skin pores, dark hair, shot on 35mm DSLR",
+                negativePrompt = "deformed hands, extra fingers, bad anatomy, cartoon, anime, blurry, watermark",
+                steps = 25f,
+                cfg = 6.0f,
+                scheduler = "dpm_karras",
             ),
             runOnCpu = true,
         )
@@ -1228,7 +1371,7 @@ class ModelRepository private constructor(private val context: Context) {
         private val RESERVED_MODEL_IDS = setOf(
             // SDXL (NPU)
             "illustrious_v16", "illustrious_v16_dmd2",
-            "cyber_realistic_v10", "cyber_realistic_v10_dmd2",
+            "realvis_xl_v5_indian", "realvis_xl_v5_dmd2", "intorealism_xl_mnn", "pmaster_lightning_xl_mnn", "cyber_realistic_v10", "cyber_realistic_v10_dmd2",
             // SD 1.5 NPU
             "anythingv5", "qteamix", "cuteyukimix", "absolutereality", "chilloutmix",
             // SD 1.5 CPU

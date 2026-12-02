@@ -28,6 +28,7 @@ import io.github.xororz.localdream.navigation.Screen
 import io.github.xororz.localdream.ui.screens.HistoryScreen
 import io.github.xororz.localdream.ui.screens.MigrationScreen
 import io.github.xororz.localdream.ui.screens.ModelListScreen
+import io.github.xororz.localdream.ui.studio.StudioHomeScreen
 import io.github.xororz.localdream.ui.screens.ModelRunScreen
 import io.github.xororz.localdream.ui.screens.RemoteScreen
 import io.github.xororz.localdream.ui.screens.UpscaleScreen
@@ -165,7 +166,7 @@ private fun AppContent() {
     val navController = rememberNavController()
     NavHost(
         navController = navController,
-        startDestination = Screen.ModelList.route,
+        startDestination = Screen.StudioHome.route,
         enterTransition = { sharedAxisXEnter() },
         exitTransition = { sharedAxisXExit() },
         popEnterTransition = { sharedAxisXPopEnter() },
@@ -173,6 +174,9 @@ private fun AppContent() {
         predictivePopEnterTransition = { _ -> sharedAxisXPredictivePopEnter() },
         predictivePopExitTransition = { _ -> sharedAxisXPredictivePopExit() },
     ) {
+        composable(Screen.StudioHome.route) {
+            StudioHomeScreen(navController)
+        }
         composable(Screen.ModelList.route) {
             ModelListScreen(navController)
         }
